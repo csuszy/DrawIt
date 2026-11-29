@@ -341,6 +341,13 @@ impl Language {
         }
     }
 
+    pub fn toast_blur_intensity(&self, pct: u32) -> String {
+        match self {
+            Language::Hu => format!("Elmosás erőssége: {}%", pct),
+            Language::En => format!("Blur intensity: {}%", pct),
+        }
+    }
+
     pub fn toast_pipette_sampled(&self, r: u8, g: u8, b: u8, tool_name: &str) -> String {
         match self {
             Language::Hu => format!("Szín mintavételezve: #{:02X}{:02X}{:02X} ({})", r, g, b, tool_name),
@@ -931,6 +938,7 @@ mod tests {
             assert!(!lang.toast_clear().is_empty());
             assert!(!lang.toast_undo().is_empty());
             assert!(!lang.toast_redo().is_empty());
+            assert!(!lang.toast_blur_intensity(40).is_empty());
             assert!(!lang.help_tool_lines().is_empty());
             assert!(!lang.help_shortcut_lines().is_empty());
             assert!(!lang.about_bullets().is_empty());

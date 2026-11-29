@@ -263,49 +263,105 @@ impl D2DContext {
         let dy = y1 - y0;
         let len = (dx * dx + dy * dy).sqrt();
 
-        if len < 4.0 {
+        // If very short, render a clean rounded line
+        if len < (stroke_width * 1.5 + 8.0) {
             self.draw_line(x0, y0, x1, y1, color, stroke_width);
             return;
         }
-
-        // Arrow head dimensions proportional to stroke width without artificial ceilings.
-        // head_width is always noticeably wider than the shaft (stroke_width * 1.0 + 3.0),
-        // ensuring the arrow wings are prominently visible at any stroke thickness (up to 32px+).
-        let max_head_for_len = (len * 0.75).max(6.0);
-        let head_len = (stroke_width * 1.8 + 8.0).min(max_head_for_len);
-        let head_width = (stroke_width * 1.0 + 3.0).min(head_len * 0.95);
 
         let u_x = dx / len;
         let u_y = dy / len;
         let p_x = -u_y;
         let p_y = u_x;
 
-        // Base of the arrow head
-        let base_x = x1 - u_x * head_len;
-        let base_y = y1 - u_y * head_len;
+        let r = (stroke_width * 0.5).max(0.5);
 
-        // Draw main shaft ending right at the base of the arrowhead.
-        // The line's round cap extends by (stroke_width * 0.5), so backing up by
-        // (stroke_width * 0.35) lets the round cap tuck slightly into the base without poking through.
-        if len > head_len + 1.0 {
-            let shaft_end_x = base_x - u_x * (stroke_width * 0.35);
-            let shaft_end_y = base_y - u_y * (stroke_width * 0.35);
-            self.draw_line(x0, y0, shaft_end_x, shaft_end_y, color, stroke_width);
-        }
+        // Modern, dynamic swept-back (chevron) arrowhead geometry:
+        // - Wings flare back gracefully
+        // - Inner V-cut ensures a sleek aerodynamic silhouette
+        // - Single continuous PathGeometry with shaft eliminates all seams, double-opacity overlaps, and notches
+        let max_head = len * 0.65;
+        let head_len = (stroke_width * 2.4 + 10.0).min(max_head);
+        let head_width = (stroke_width * 1.45 + 5.5).min(head_len * 0.95).max(r * 1.6);
+        let recess_len = (head_len * 0.32).min(head_len - r * 1.2).max(1.0);
 
-        // Arrow head vertices
-        let left_x = base_x + p_x * head_width;
-        let left_y = base_y + p_y * head_width;
-        let right_x = base_x - p_x * head_width;
-        let right_y = base_y - p_y * head_width;
+        let p_tip = D2D_POINT_2F { x: x1, y: y1 };
 
-        // Draw filled arrow head geometry
+        let p_left = D2D_POINT_2F {
+            x: x1 - u_x * head_len + p_x * head_width,
+            y: y1 - u_y * head_len + p_y * head_width,
+        };
+        let p_right = D2D_POINT_2F {
+            x: x1 - u_x * head_len - p_x * head_width,
+            y: y1 - u_y * head_len - p_y * head_width,
+        };
+
+        // Junction where shaft edges meet the inner swept-back wings
+        let t_join = (r / head_width).clamp(0.0, 0.92);
+        let join_dist = (head_len - recess_len) + t_join * recess_len;
+
+        let p_join_left = D2D_POINT_2F {
+            x: x1 - u_x * join_dist + p_x * r,
+            y: y1 - u_y * join_dist + p_y * r,
+        };
+        let p_join_right = D2D_POINT_2F {
+            x: x1 - u_x * join_dist - p_x * r,
+            y: y1 - u_y * join_dist - p_y * r,
+        };
+
+        // Shaft endpoints at start
+        let p_shaft_l = D2D_POINT_2F {
+            x: x0 + p_x * r,
+            y: y0 + p_y * r,
+        };
+        let p_shaft_r = D2D_POINT_2F {
+            x: x0 - p_x * r,
+            y: y0 - p_y * r,
+        };
+
+        // Semicircular tail cap control points (cubic bezier approximation k = r * 0.55228475)
+        let k = r * 0.55228475;
+        let p_tail_mid = D2D_POINT_2F {
+            x: x0 - u_x * r,
+            y: y0 - u_y * r,
+        };
+
+        let cp1 = D2D_POINT_2F {
+            x: p_shaft_l.x - u_x * k,
+            y: p_shaft_l.y - u_y * k,
+        };
+        let cp2 = D2D_POINT_2F {
+            x: p_tail_mid.x + p_x * k,
+            y: p_tail_mid.y + p_y * k,
+        };
+        let cp3 = D2D_POINT_2F {
+            x: p_tail_mid.x - p_x * k,
+            y: p_tail_mid.y - p_y * k,
+        };
+        let cp4 = D2D_POINT_2F {
+            x: p_shaft_r.x - u_x * k,
+            y: p_shaft_r.y - u_y * k,
+        };
+
         unsafe {
             if let Ok(geom) = self.factory.CreatePathGeometry() {
                 if let Ok(sink) = geom.Open() {
-                    sink.BeginFigure(D2D_POINT_2F { x: x1, y: y1 }, D2D1_FIGURE_BEGIN_FILLED);
-                    sink.AddLine(D2D_POINT_2F { x: left_x, y: left_y });
-                    sink.AddLine(D2D_POINT_2F { x: right_x, y: right_y });
+                    sink.BeginFigure(p_tip, D2D1_FIGURE_BEGIN_FILLED);
+                    sink.AddLine(p_left);
+                    sink.AddLine(p_join_left);
+                    sink.AddLine(p_shaft_l);
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: cp1,
+                        point2: cp2,
+                        point3: p_tail_mid,
+                    });
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: cp3,
+                        point2: cp4,
+                        point3: p_shaft_r,
+                    });
+                    sink.AddLine(p_join_right);
+                    sink.AddLine(p_right);
                     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                     let _ = sink.Close();
                     self.target.FillGeometry(&geom, &self.brush, None);
@@ -682,6 +738,23 @@ impl D2DContext {
     pub fn draw_blackboard_icon(&self, cx: f32, cy: f32, color: (f32, f32, f32, f32), stroke_width: f32) {
         self.fill_rounded_rectangle(cx - 6.0, cy - 5.0, cx + 6.0, cy + 5.0, 1.5, (0.15, 0.16, 0.20, 0.9));
         self.draw_rounded_rectangle(cx - 6.0, cy - 5.0, cx + 6.0, cy + 5.0, 1.5, color, stroke_width);
+    }
+
+    pub fn draw_globe_icon(&self, cx: f32, cy: f32, color: (f32, f32, f32, f32), stroke_width: f32) {
+        self.draw_ellipse(cx, cy, 6.0, 6.0, color, stroke_width);
+        self.draw_line(cx - 6.0, cy, cx + 6.0, cy, color, stroke_width * 0.85);
+        self.draw_ellipse(cx, cy, 3.0, 6.0, color, stroke_width * 0.85);
+    }
+
+    pub fn draw_external_link_icon(&self, cx: f32, cy: f32, color: (f32, f32, f32, f32), stroke_width: f32) {
+        // Box
+        self.draw_line(cx - 4.0, cy - 1.5, cx - 4.0, cy + 4.0, color, stroke_width * 0.9);
+        self.draw_line(cx - 4.0, cy + 4.0, cx + 1.5, cy + 4.0, color, stroke_width * 0.9);
+        self.draw_line(cx + 1.5, cy + 4.0, cx + 1.5, cy + 1.5, color, stroke_width * 0.9);
+        // Arrow pointing up-right
+        self.draw_line(cx - 1.0, cy + 1.0, cx + 4.0, cy - 4.0, color, stroke_width);
+        self.draw_line(cx + 1.0, cy - 4.0, cx + 4.0, cy - 4.0, color, stroke_width);
+        self.draw_line(cx + 4.0, cy - 4.0, cx + 4.0, cy - 1.0, color, stroke_width);
     }
 
     pub fn draw_polyline(

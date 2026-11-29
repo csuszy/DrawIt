@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,6 +64,7 @@ pub struct OverlayState {
     pub d2d: Option<D2DContext>,
     pub bg_bitmap: Option<ID2D1Bitmap>,
     pub blur_bitmap: Option<ID2D1Bitmap>,
+    pub blur_bitmaps: RefCell<HashMap<u32, ID2D1Bitmap>>,
     pub toolbar: Toolbar,
     pub history: DrawingHistory,
 
@@ -116,6 +119,7 @@ pub struct OverlayState {
     pub rebinding_tool: Option<ToolMode>,
     pub active_modal: ActiveModal,
     pub hovered_modal_btn: Option<ModalButton>,
+    pub blur_intensity: f32,
 }
 
 impl OverlayState {
@@ -142,6 +146,7 @@ impl OverlayState {
             d2d: None,
             bg_bitmap: None,
             blur_bitmap: None,
+            blur_bitmaps: RefCell::new(HashMap::new()),
             toolbar,
             history: DrawingHistory::new(),
             is_drawing: false,
@@ -180,17 +185,53 @@ impl OverlayState {
             rebinding_tool: None,
             active_modal: ActiveModal::None,
             hovered_modal_btn: None,
+            blur_intensity: 0.40,
         }
     }
 
     /// Displays an on-screen Toast HUD notification centered on the active focused monitor
     pub fn show_toast(&mut self, msg: &str) {
-        self.toast_message = Some(msg.to_string());
-        self.toast_until = std::time::Instant::now() + std::time::Duration::from_millis(2200);
-        unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(self.hwnd, 9999, 2200, None);
+        crate::toast::show_toast(msg);
+    }
+
+    /// Returns a cached Direct2D blurred bitmap for the requested intensity, or creates it on demand
+    pub fn get_or_create_blur_bitmap(&self, d2d: &D2DContext, intensity: f32) -> Option<ID2D1Bitmap> {
+        let key = (intensity.clamp(0.10, 1.00) * 100.0).round() as u32;
+        if let Some(bmp) = self.blur_bitmaps.borrow().get(&key).cloned() {
+            return Some(bmp);
         }
-        self.render();
+
+        let blur_pixels = crate::screen::generate_blur_pixels_with_intensity(
+            &self.capture.pixels,
+            self.capture.width as usize,
+            self.capture.height as usize,
+            intensity,
+        );
+        let new_bmp = d2d
+            .create_bitmap_from_bgra(
+                self.capture.width,
+                self.capture.height,
+                &blur_pixels,
+            )
+            .ok()?;
+        self.blur_bitmaps.borrow_mut().insert(key, new_bmp.clone());
+        Some(new_bmp)
+    }
+
+    /// Dynamically updates the blur intensity (0.10 to 1.00) and pre-warms the cache
+    pub fn update_blur_intensity(&mut self, new_intensity: f32) {
+        self.blur_intensity = new_intensity.clamp(0.10, 1.00);
+        if let Some(d2d) = &self.d2d {
+            let _ = self.get_or_create_blur_bitmap(d2d, self.blur_intensity);
+        }
+    }
+
+    /// Handles tool switching events (e.g. resetting blur intensity to default 40%)
+    pub fn on_tool_switched(&mut self, new_tool: ToolMode) {
+        if new_tool == ToolMode::Blur {
+            self.blur_intensity = 0.40;
+            self.update_blur_intensity(0.40);
+        }
     }
 
     pub fn commit_text_if_any(&mut self) {
@@ -445,6 +486,7 @@ impl OverlayState {
         self.capture = capture_screen();
         self.toolbar.monitors = self.capture.monitors.clone();
         self.toolbar.screen_width = self.capture.width as f32;
+        self.blur_bitmaps.borrow_mut().clear();
         if let Some(d2d) = &self.d2d {
             self.bg_bitmap = d2d
                 .create_bitmap_from_bgra(self.capture.width, self.capture.height, &self.capture.pixels)
@@ -456,6 +498,9 @@ impl OverlayState {
                     &self.capture.blur_pixels,
                 )
                 .ok();
+            if let Some(bmp) = &self.blur_bitmap {
+                self.blur_bitmaps.borrow_mut().insert(40, bmp.clone());
+            }
         }
     }
 
@@ -688,8 +733,8 @@ impl OverlayState {
                     let t = self.draw_start.1.min(self.draw_current.1);
                     let r = self.draw_start.0.max(self.draw_current.0);
                     let b = self.draw_start.1.max(self.draw_current.1);
-                    if let Some(blur_bmp) = &self.blur_bitmap {
-                        d2d.draw_bitmap_crop(blur_bmp, l, t, r, b, l, t, r, b, 1.0);
+                    if let Some(blur_bmp) = self.get_or_create_blur_bitmap(d2d, self.blur_intensity) {
+                        d2d.draw_bitmap_crop(&blur_bmp, l, t, r, b, l, t, r, b, 1.0);
                     }
                     d2d.draw_rectangle(l, t, r, b, (0.04, 0.52, 1.0, 0.7), 1.5);
                 }
@@ -739,12 +784,11 @@ impl OverlayState {
             self.render_snip_overlay(d2d);
         }
 
-        // 6. Render Floating Toolbar and HUD Toast Notifications
+        // 6. Render Floating Toolbar
         if !self.hide_toolbar_during_capture {
             self.toolbar.can_undo = !self.history.actions.is_empty();
             self.toolbar.can_redo = !self.history.redo_stack.is_empty();
             self.toolbar.render(d2d);
-            self.render_toast(d2d);
         }
 
         // 7. Render Pipette Loupe (if in pipette eyedropper mode)
@@ -768,54 +812,6 @@ impl OverlayState {
         }
 
         let _ = d2d.end_draw();
-    }
-
-    /// Renders an Apple-clean glassmorphic toast notification centered horizontally on the focused monitor
-    fn render_toast(&self, d2d: &D2DContext) {
-        if let Some(msg) = &self.toast_message {
-            if std::time::Instant::now() >= self.toast_until {
-                return;
-            }
-
-            let active_mon = crate::screen::get_focused_monitor(&self.capture.monitors)
-                .or_else(|| self.capture.monitors.first());
-
-            let (cx, toast_y) = if let Some(m) = active_mon {
-                let mon_left = (m.x - self.capture.left) as f32;
-                let mon_top = (m.y - self.capture.top) as f32;
-                let mon_w = m.width as f32;
-                let mon_h = m.height as f32;
-                (mon_left + mon_w / 2.0, mon_top + mon_h - 90.0)
-            } else {
-                let sw = self.capture.width as f32;
-                let sh = self.capture.height as f32;
-                (sw / 2.0, sh - 90.0)
-            };
-
-            let text_len = msg.chars().count() as f32;
-            let pill_w = (text_len * 9.5 + 44.0).clamp(180.0, 580.0);
-            let pill_h = 38.0;
-            let pill_l = cx - pill_w / 2.0;
-            let pill_t = toast_y - pill_h / 2.0;
-            let pill_r = pill_l + pill_w;
-            let pill_b = pill_t + pill_h;
-            let radius = 19.0;
-
-            // Drop shadow
-            d2d.fill_rounded_rectangle(pill_l - 2.0, pill_t + 2.0, pill_r + 2.0, pill_b + 4.0, radius, (0.0, 0.0, 0.0, 0.35));
-            // Translucent dark frosted background
-            d2d.fill_rounded_rectangle(pill_l, pill_t, pill_r, pill_b, radius, (0.07, 0.09, 0.14, 0.94));
-            // Soft border highlight (amber-orange for errors/warnings, blue for success/info)
-            let is_err = msg.contains("Sikertelen") || msg.contains("Nem található") || msg.contains("Túl kicsi") || msg.contains("failed") || msg.contains("No text") || msg.contains("too small");
-            let border_col = if is_err {
-                (1.0, 0.45, 0.20, 0.85)
-            } else {
-                (0.22, 0.74, 0.97, 0.70)
-            };
-            d2d.draw_rounded_rectangle(pill_l, pill_t, pill_r, pill_b, radius, border_col, 1.2);
-            // Centered text
-            d2d.draw_text_simple(msg, pill_l + 12.0, pill_t + 2.0, pill_r - 12.0, pill_b - 2.0, 13.5, (1.0, 1.0, 1.0, 0.98), true, true);
-        }
     }
 
     pub fn get_active_monitor_rect(&self) -> (f32, f32, f32, f32) {
@@ -1439,11 +1435,23 @@ impl OverlayState {
         d2d.draw_line(mx + 20.0, my + 116.0, mx + mw - 20.0, my + 116.0, (1.0, 1.0, 1.0, 0.08), 1.0);
 
         // Feature bullet points
-        let mut cur_y = my + 128.0;
+        let mut cur_y = my + 126.0;
         for b in lang.about_bullets() {
             d2d.draw_text_simple(b, mx + 24.0, cur_y, mx + mw - 24.0, cur_y + 18.0, 11.5, (0.85, 0.88, 0.92, 1.0), false, false);
-            cur_y += 22.0;
+            cur_y += 21.0;
         }
+
+        // Website Link Pill Button
+        let bw = 270.0;
+        let bx1 = mx + (mw - bw) / 2.0;
+        let by1 = my + 222.0;
+        let bx2 = bx1 + bw;
+        let by2 = by1 + 30.0;
+        d2d.fill_rounded_rectangle(bx1, by1, bx2, by2, 7.0, (1.0, 1.0, 1.0, 0.06));
+        d2d.draw_rounded_rectangle(bx1, by1, bx2, by2, 7.0, (1.0, 1.0, 1.0, 0.14), 1.0);
+        d2d.draw_globe_icon(bx1 + 18.0, (by1 + by2) / 2.0, (0.78, 0.82, 0.90, 1.0), 1.3);
+        d2d.draw_text_simple("https://drawit.csuszy.dev/", bx1 + 30.0, by1, bx2 - 24.0, by2, 12.0, (0.78, 0.82, 0.90, 1.0), true, false);
+        d2d.draw_external_link_icon(bx2 - 16.0, (by1 + by2) / 2.0, (0.78, 0.82, 0.90, 1.0), 1.3);
 
         // Action button "Bezárás" / "Close"
         let is_act_hov = self.hovered_modal_btn == Some(ModalButton::Action);
@@ -1526,13 +1534,13 @@ impl OverlayState {
                 let col = ((color.0 as f32)/255.0, (color.1 as f32)/255.0, (color.2 as f32)/255.0, 1.0);
                 d2d.draw_text_simple(text, pos.0, pos.1, pos.0 + 1200.0, pos.1 + font_size + 10.0, *font_size, col, true, false);
             }
-            DrawAction::Blur { start, end } => {
+            DrawAction::Blur { start, end, intensity } => {
                 let l = start.0.min(end.0);
                 let t = start.1.min(end.1);
                 let r = start.0.max(end.0);
                 let b = start.1.max(end.1);
-                if let Some(blur_bmp) = &self.blur_bitmap {
-                    d2d.draw_bitmap_crop(blur_bmp, l, t, r, b, l, t, r, b, 1.0);
+                if let Some(blur_bmp) = self.get_or_create_blur_bitmap(d2d, *intensity) {
+                    d2d.draw_bitmap_crop(&blur_bmp, l, t, r, b, l, t, r, b, 1.0);
                 }
             }
         }
@@ -1713,6 +1721,7 @@ impl OverlayState {
                 self.snip_rect = None;
                 self.hovered_snip_action = None;
                 self.toolbar.active_tool = ToolMode::Freehand;
+                hide_overlay(self);
                 true
             }
             SnipAction::CopyText => {
@@ -1730,8 +1739,9 @@ impl OverlayState {
                             "DrawIt",
                             self.toolbar.language.toast_ocr_copied(),
                         );
-                        // Brief wait so the user clearly sees the success toast on screen before closing
-                        std::thread::sleep(std::time::Duration::from_millis(700));
+                        self.snip_rect = None;
+                        self.hovered_snip_action = None;
+                        self.toolbar.active_tool = ToolMode::Freehand;
                         hide_overlay(self);
                     }
                     Ok(None) => {
@@ -1753,10 +1763,11 @@ impl OverlayState {
                 unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(anchor); }
                 if saved.is_some() {
                     self.show_toast(self.toolbar.language.toast_snip_saved_png());
+                    self.snip_rect = None;
+                    self.hovered_snip_action = None;
+                    self.toolbar.active_tool = ToolMode::Freehand;
+                    hide_overlay(self);
                 }
-                self.snip_rect = None;
-                self.hovered_snip_action = None;
-                self.toolbar.active_tool = ToolMode::Freehand;
                 true
             }
             SnipAction::SavePdf => {
@@ -1767,10 +1778,11 @@ impl OverlayState {
                 unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(anchor); }
                 if saved.is_some() {
                     self.show_toast(self.toolbar.language.toast_snip_saved_pdf());
+                    self.snip_rect = None;
+                    self.hovered_snip_action = None;
+                    self.toolbar.active_tool = ToolMode::Freehand;
+                    hide_overlay(self);
                 }
-                self.snip_rect = None;
-                self.hovered_snip_action = None;
-                self.toolbar.active_tool = ToolMode::Freehand;
                 true
             }
             SnipAction::Cancel => {
@@ -1802,6 +1814,7 @@ fn handle_escape_press(state: &mut OverlayState) {
         state.render();
     } else if state.toolbar.active_tool == ToolMode::Pipette {
         state.toolbar.active_tool = state.previous_tool_before_pipette;
+        state.on_tool_switched(state.toolbar.active_tool);
         state.pipette_buffer = None;
         state.show_toast(state.toolbar.language.toast_pipette_cancelled());
         state.render();
@@ -1865,13 +1878,22 @@ pub unsafe extern "system" fn overlay_wndproc(
             let delta = ((wparam.0 >> 16) as i16) as i32;
             let step = if delta > 0 { 1.0 } else { -1.0 };
             let mult = (delta.abs() / 120).max(1) as f32;
-            state.toolbar.thickness = (state.toolbar.thickness + step * mult).clamp(1.0, 32.0);
 
-            if state.toolbar.active_tool == ToolMode::Text || state.text_pos.is_some() {
-                let font_size = state.toolbar.thickness * 3.5 + 14.0;
-                state.show_toast(&state.toolbar.language.toast_stroke_font_size(state.toolbar.thickness, font_size));
+            if state.toolbar.active_tool == ToolMode::Blur {
+                let change = step * mult * 0.05;
+                let new_intensity = (state.blur_intensity + change).clamp(0.10, 1.00);
+                state.update_blur_intensity(new_intensity);
+                let pct = (state.blur_intensity * 100.0).round() as u32;
+                state.show_toast(&state.toolbar.language.toast_blur_intensity(pct));
             } else {
-                state.show_toast(&state.toolbar.language.toast_stroke_size(state.toolbar.thickness));
+                state.toolbar.thickness = (state.toolbar.thickness + step * mult).clamp(1.0, 32.0);
+
+                if state.toolbar.active_tool == ToolMode::Text || state.text_pos.is_some() {
+                    let font_size = state.toolbar.thickness * 3.5 + 14.0;
+                    state.show_toast(&state.toolbar.language.toast_stroke_font_size(state.toolbar.thickness, font_size));
+                } else {
+                    state.show_toast(&state.toolbar.language.toast_stroke_size(state.toolbar.thickness));
+                }
             }
             state.render();
             LRESULT(0)
@@ -2214,6 +2236,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                 state.toolbar.set_color_rgb((r, g, b));
                 let prev_tool = state.previous_tool_before_pipette;
                 state.toolbar.active_tool = prev_tool;
+                state.on_tool_switched(prev_tool);
                 state.pipette_buffer = None;
                 state.show_toast(&state.toolbar.language.toast_pipette_sampled(r, g, b, prev_tool.label(state.toolbar.language)));
                 state.render();
@@ -2294,6 +2317,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                     state.snip_rect = None;
                     state.curve_phase = CurvePhase::Idle;
                     state.toolbar.dismiss_popup();
+                    state.on_tool_switched(state.toolbar.active_tool);
                     state.render();
                     return LRESULT(0);
                 }
@@ -2379,18 +2403,11 @@ pub unsafe extern "system" fn overlay_wndproc(
                     match act {
                         PopupAction::Help => {
                             state.toolbar.dismiss_popup();
-                            state.active_modal = ActiveModal::Help;
-                            state.hovered_modal_btn = None;
-                            state.render();
+                            crate::dialog::show_dialog(ActiveModal::Help);
                         }
                         PopupAction::Settings => {
                             state.toolbar.dismiss_popup();
-                            state.temp_settings = crate::settings::load_settings();
-                            state.settings_tab = 0;
-                            state.rebinding_tool = None;
-                            state.active_modal = ActiveModal::Settings;
-                            state.hovered_modal_btn = None;
-                            state.render();
+                            crate::dialog::show_dialog(ActiveModal::Settings);
                         }
                         PopupAction::CheckUpdates => {
                             state.toolbar.dismiss_popup();
@@ -2398,9 +2415,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                         }
                         PopupAction::About => {
                             state.toolbar.dismiss_popup();
-                            state.active_modal = ActiveModal::About;
-                            state.hovered_modal_btn = None;
-                            state.render();
+                            crate::dialog::show_dialog(ActiveModal::About);
                         }
                         PopupAction::ExitApp => {
                             hide_overlay(state);
@@ -2629,6 +2644,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                         state.history.push(DrawAction::Blur {
                             start: state.draw_start,
                             end: (mx, my),
+                            intensity: state.blur_intensity,
                         });
                     }
                     _ => {}
@@ -2694,13 +2710,7 @@ pub unsafe extern "system" fn overlay_wndproc(
             }
 
             if key == VK_F1.0 as u32 {
-                state.active_modal = if state.active_modal == ActiveModal::Help {
-                    ActiveModal::None
-                } else {
-                    ActiveModal::Help
-                };
-                state.hovered_modal_btn = None;
-                state.render();
+                crate::dialog::show_dialog(ActiveModal::Help);
                 return LRESULT(0);
             }
 
@@ -2807,6 +2817,10 @@ pub unsafe extern "system" fn overlay_wndproc(
                         );
                         if copy_bgra_to_clipboard(hwnd, cw, ch, &cropped) {
                             state.show_toast(state.toolbar.language.toast_snip_copied());
+                            state.snip_rect = None;
+                            state.hovered_snip_action = None;
+                            state.toolbar.active_tool = ToolMode::Freehand;
+                            hide_overlay(state);
                         }
                     } else {
                         state.export_display_action(0, "clipboard");
@@ -2891,6 +2905,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                             state.held_key_down = Some((key, std::time::Instant::now()));
                             state.active_spring_tool = Some(tool);
                             state.toolbar.active_tool = tool;
+                            state.on_tool_switched(tool);
                             state.render();
                         }
                         return LRESULT(0);
@@ -2921,6 +2936,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                             state.base_tool = tool;
                             state.toolbar.active_tool = tool;
                             state.active_spring_tool = None;
+                            state.on_tool_switched(tool);
                             state.show_toast(tool.label(state.toolbar.language));
                             state.render();
                         } else {
@@ -2928,6 +2944,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                             if !state.is_drawing {
                                 state.toolbar.active_tool = state.base_tool;
                                 state.active_spring_tool = None;
+                                state.on_tool_switched(state.base_tool);
                                 state.render();
                             }
                         }
@@ -3127,6 +3144,9 @@ pub fn show_overlay(hwnd: HWND) {
             state.active_spring_tool = None;
             state.held_key_down = None;
             state.ctrl_used_for_shortcut = false;
+            if state.toolbar.active_tool == ToolMode::Blur {
+                state.on_tool_switched(ToolMode::Blur);
+            }
 
             let lang = crate::settings::get_settings().language;
             state.toolbar.language = lang;

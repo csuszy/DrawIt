@@ -11,3 +11,7 @@
 # User settings
 DrawIt.json
 settings.json
+
+# Local dev certificates
+*.cer
+*.pfx

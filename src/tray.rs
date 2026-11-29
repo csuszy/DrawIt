@@ -241,34 +241,16 @@ unsafe extern "system" fn tray_wndproc(
                         show_overlay(state.overlay_hwnd);
                     }
                     ID_TRAY_SETTINGS => {
-                        show_overlay(state.overlay_hwnd);
-                        let ov_ptr = GetWindowLongPtrW(state.overlay_hwnd, GWLP_USERDATA) as *mut OverlayState;
-                        if !ov_ptr.is_null() {
-                            (*ov_ptr).temp_settings = crate::settings::load_settings();
-                            (*ov_ptr).settings_tab = 0;
-                            (*ov_ptr).rebinding_tool = None;
-                            (*ov_ptr).active_modal = ActiveModal::Settings;
-                            (*ov_ptr).render();
-                        }
+                        crate::dialog::show_dialog(ActiveModal::Settings);
                     }
                     ID_TRAY_UPDATE => {
                         crate::updater::prompt_and_update(state.tray_hwnd, true);
                     }
                     ID_TRAY_HELP => {
-                        show_overlay(state.overlay_hwnd);
-                        let ov_ptr = GetWindowLongPtrW(state.overlay_hwnd, GWLP_USERDATA) as *mut OverlayState;
-                        if !ov_ptr.is_null() {
-                            (*ov_ptr).active_modal = ActiveModal::Help;
-                            (*ov_ptr).render();
-                        }
+                        crate::dialog::show_dialog(ActiveModal::Help);
                     }
                     ID_TRAY_ABOUT => {
-                        show_overlay(state.overlay_hwnd);
-                        let ov_ptr = GetWindowLongPtrW(state.overlay_hwnd, GWLP_USERDATA) as *mut OverlayState;
-                        if !ov_ptr.is_null() {
-                            (*ov_ptr).active_modal = ActiveModal::About;
-                            (*ov_ptr).render();
-                        }
+                        crate::dialog::show_dialog(ActiveModal::About);
                     }
                     ID_TRAY_AUTOSTART => {
                         let curr = is_autostart_enabled();

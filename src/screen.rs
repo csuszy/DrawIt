@@ -200,15 +200,21 @@ pub fn capture_screen() -> ScreenCapture {
 }
 
 /// Fast downsampled box blur for frosted glass backdrop and blur tool
-fn generate_blur_pixels(src: &[u8], width: usize, height: usize) -> Vec<u8> {
+pub fn generate_blur_pixels(src: &[u8], width: usize, height: usize) -> Vec<u8> {
+    generate_blur_pixels_with_intensity(src, width, height, 0.40)
+}
+
+/// Fast downsampled box blur with adjustable intensity (0.10 to 1.00)
+pub fn generate_blur_pixels_with_intensity(src: &[u8], width: usize, height: usize, intensity: f32) -> Vec<u8> {
     if width < 16 || height < 16 {
         return src.to_vec();
     }
 
-    // Downsample by 8x for ultra-fast calculation
-    let scale = 8;
-    let sw = width / scale;
-    let sh = height / scale;
+    let clamped = intensity.clamp(0.10, 1.00);
+    // scale varies from 4 (at 0.10) to 16 (at 1.00); 0.40 yields 8
+    let scale = ((clamped * 12.0 + 3.0).round() as usize).clamp(4, 16);
+    let sw = (width / scale).max(2);
+    let sh = (height / scale).max(2);
     let mut small = vec![0u8; sw * sh * 4];
 
     for sy in 0..sh {
@@ -226,10 +232,11 @@ fn generate_blur_pixels(src: &[u8], width: usize, height: usize) -> Vec<u8> {
         }
     }
 
-    // Apply 3-pass box blur on small buffer (radius = 3)
-    let radius = 3;
+    // radius varies from 1 to 5; 0.40 yields 3
+    let radius = ((clamped * 4.0 + 1.0).round() as usize).clamp(1, 5);
+    let passes = if clamped > 0.70 { 4 } else if clamped > 0.25 { 3 } else { 2 };
     let mut temp = small.clone();
-    for _ in 0..3 {
+    for _ in 0..passes {
         box_blur_horizontal(&small, &mut temp, sw, sh, radius);
         box_blur_vertical(&temp, &mut small, sw, sh, radius);
     }
@@ -401,5 +408,20 @@ mod tests {
         // Out of bounds crop should not panic
         let out_bounds = crop_bgra(&src, 10, 10, 8, 8, 5, 5);
         assert_eq!(out_bounds.len(), 5 * 5 * 4);
+    }
+
+    #[test]
+    fn test_blur_pixels_with_intensity() {
+        let width = 64;
+        let height = 64;
+        let src = vec![128u8; width * height * 4];
+
+        // Test with various intensities
+        for intensity in [0.10, 0.40, 0.75, 1.00] {
+            let blurred = generate_blur_pixels_with_intensity(&src, width, height, intensity);
+            assert_eq!(blurred.len(), width * height * 4);
+            // Alpha must remain 255
+            assert_eq!(blurred[3], 255);
+        }
     }
 }

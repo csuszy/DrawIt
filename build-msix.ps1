@@ -2,7 +2,7 @@
 # Forditas a 'store' feature-rel es kozvetlenul feltoltheto MSIX csomag keszitese
 
 param(
-    [switch]$Sign = $false
+    [switch]$Sign = $true
 )
 
 $ErrorActionPreference = "Stop"
@@ -105,7 +105,8 @@ if ($manifestContent -match '\[IDE_IRD_A_PACKAGE_IDENTITY_NAME_ERTEKET\]') {
 $cargoToml = Get-Content "Cargo.toml" -Raw
 if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
     $rawVer = $matches[1]
-    $verParts = $rawVer.Split('.')
+    $cleanVer = $rawVer -replace '-.*$', ''
+    $verParts = $cleanVer.Split('.')
     while ($verParts.Count -lt 4) { $verParts += "0" }
     $msixVer = ($verParts[0..3]) -join '.'
     # Csak az Identity elemen beluli Version attributumot csereljuk, a MinVersion/MaxVersion erintetlen marad
@@ -180,6 +181,9 @@ if ($Sign) {
     $signtool = $signtoolCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
     if ($signtool) {
         $pfxPath = "target\DrawIt_Dev.pfx"
+        $cerDistPath = Join-Path $DistDir "DrawIt_Dev.cer"
+        $cerRootPath = "DrawIt_Dev.cer"
+
         if (-not (Test-Path $pfxPath)) {
             Write-Host "   Onallo alairo tanusitvany letrehozasa..." -ForegroundColor DarkGray
             $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=0D299B98-5051-435C-8BB5-970045368EEC" -KeyUsage DigitalSignature -FriendlyName "DrawIt Dev" -CertStoreLocation "Cert:\CurrentUser\My" -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3")
@@ -189,11 +193,28 @@ if ($Sign) {
             $store.Close()
             $pwd = ConvertTo-SecureString -String "DrawItDev123" -Force -AsPlainText
             Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password $pwd | Out-Null
+            Export-Certificate -Cert $cert -FilePath $cerDistPath -Force | Out-Null
+        } else {
+            # Biztositjuk a TrustedPeople taroloban valo jelenletet
+            $existingCert = Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -match '0D299B98-5051-435C-8BB5-970045368EEC' } | Select-Object -First 1
+            if ($existingCert) {
+                $store = New-Object System.Security.Cryptography.X509Certificates.X509Store("TrustedPeople", "CurrentUser")
+                $store.Open("ReadWrite")
+                $store.Add($existingCert)
+                $store.Close()
+                Export-Certificate -Cert $existingCert -FilePath $cerDistPath -Force | Out-Null
+            }
         }
+
+        if (Test-Path $cerDistPath) {
+            Copy-Item $cerDistPath $cerRootPath -Force
+        }
+
         & $signtool sign /fd SHA256 /a /f $pfxPath /p "DrawItDev123" $outMsixDist | Out-Null
         & $signtool sign /fd SHA256 /a /f $pfxPath /p "DrawItDev123" $outMsixRoot | Out-Null
         Write-Host "   Sikeresen alairva: $outMsixRoot" -ForegroundColor Green
         Write-Host "   Tanusitvany rogzitve a Megbizhato szemelyek (TrustedPeople) taroloba." -ForegroundColor Green
+        Write-Host "   Nyilvanos tanusitvany exportalva: $cerRootPath" -ForegroundColor Green
     } else {
         Write-Warning "Signtool.exe nem talalhato, az alairas kimaradt."
     }

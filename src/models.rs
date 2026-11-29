@@ -340,6 +340,7 @@ pub enum DrawAction {
     Blur {
         start: (f32, f32),
         end: (f32, f32),
+        intensity: f32,
     },
 }
 

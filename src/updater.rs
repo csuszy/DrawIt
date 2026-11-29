@@ -23,7 +23,10 @@ pub fn parse_version(tag: &str) -> (u32, u32, u32) {
     let mut parts = clean.split('.');
     let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|s| s.split('-').next().and_then(|p| p.parse().ok()))
+        .unwrap_or(0);
     (major, minor, patch)
 }
 
@@ -411,6 +414,8 @@ mod tests {
     fn test_version_compare() {
         assert!(is_newer("v0.2", "0.1.0"));
         assert!(is_newer("v1.0.0", "0.1.0"));
+        assert!(is_newer("v0.4.2", "0.4.1-dev"));
+        assert!(!is_newer("v0.4.1", "0.4.1-dev"));
         assert!(!is_newer("v0.1.0", "0.1.0"));
         assert!(!is_newer("v0.0.9", "0.1.0"));
     }

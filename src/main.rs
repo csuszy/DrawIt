@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod d2d;
+mod dialog;
 mod i18n;
 mod models;
 mod ocr;
@@ -8,6 +9,7 @@ mod overlay;
 mod pdf;
 mod screen;
 mod settings;
+mod toast;
 mod toolbar;
 mod tray;
 mod updater;
@@ -56,6 +58,12 @@ fn main() {
                 });
             }
         }
+
+        // 3c. Initialize Standalone Toast HUD Window
+        let _toast_hwnd = toast::init_toast_window();
+
+        // 3d. Initialize Standalone Free-Floating Dialog Window (Settings, Help, About)
+        let _dialog_hwnd = dialog::init_dialog_window();
 
         // 4. Create Fullscreen Overlay Window spanning all displays
         let overlay_hwnd = match overlay::create_overlay_window() {
