@@ -1,9 +1,9 @@
-# DrawIt – Detailed Feature Guide & User Manual
+﻿# DrawIt – Detailed Feature Guide & User Manual
 
 <p align="center">
   <img src="img/DrawIt_logo.svg" width="120" height="120" alt="DrawIt Logo" />
   <br>
-  <strong>DrawIt v0.3.0</strong><br>
+  <strong>DrawIt v0.5.0</strong><br>
   <em>Hardware-accelerated, native screen annotator, presenter, and snipping tool for Windows 10 & 11</em>
 </p>
 
@@ -34,7 +34,7 @@
 * **Direct2D & DirectWrite GPU Acceleration**: All strokes, shapes, curves, and text are rendered directly via DirectX hardware pipelines with microsecond latency and smooth 60+ FPS performance.
 * **Zero External Dependencies**: Requires no .NET Framework, no Visual C++ Redistributable packages, and no external runtimes.
 * **100% Portable**: Runs straight from a USB thumb drive or any folder. Configurations persist cleanly in a single `DrawIt.json` file.
-* **Extremely Lightweight**: Executable binary size is only ~740 KB, and memory usage is negligible (~15–25 MB).
+* **Extremely Lightweight**: Executable binary size is only **~965 KB**, and memory usage is negligible (~15–25 MB).
 * **Safe & Privilege-Free**: Runs with standard user privileges (`asInvoker`), never requesting UAC administrator rights.
 
 ---
@@ -113,18 +113,20 @@ DrawIt provides 12 specialized tools, each instantly accessible via configurable
   2. *Phase 2*: Move the cursor freely to bend the quadratic curve in real time to the desired curvature.
   3. *Commit*: A single click anchors the finished curve.
 
-### 9. Text Input Field – Default Key: `T`
-* **Purpose**: Typing notes, titles, and explanations directly onto the screen.
-* **Behavior**:
-  - Click anywhere on the canvas to place a blinking text cursor.
-  - Type your text (full Unicode and accent support).
-  - Press `Enter` or click outside to commit the text.
-  - Press `Esc` to cancel the current entry.
-  - Text scales proportionally with the stroke thickness control (or `Ctrl + MouseWheel`).
+### 9. Multi-Line Resizable Text Box – Default Key: `T`
+* **Purpose**: Typing multi-line notes, wrapped callouts, and structured annotations directly onto the screen.
+* **Behavior & Controls**:
+  - **Click or Click-and-Drag**: Clicking creates a default `360 px` box; dragging sets a custom initial width (`120–1800 px`, clamped to the active monitor).
+  - **Multi-Line Word-Wrap**: Powered by `IDWriteTextLayout`, lines wrap automatically to the box width while height scales dynamically. **`Enter`** inserts a newline (full Unicode support).
+  - **Editing & Navigation**: Supports mouse click caret placement, Arrow keys (`Up`/`Down`/`Left`/`Right`), `Home`/`End`, `Ctrl + Home`/`End`, `Ctrl + A`, `Ctrl + C`, and `Ctrl + V`.
+  - **Move & Width Resize**: Drag the top move strip / grip handle to reposition the box, or drag the left/right edges to resize width live.
+  - **Shadow & Blurred Backdrop**: Floating mini-bar toggles **Shadow** and rounded frosted **Backdrop** (`Gaussian Blur`) per text box, plus a green **Done** button.
+  - **Commit & Re-Edit**: Press **`Esc`**, **`Ctrl + Enter`**, click **Done**, or click outside to save and return to drawing. **Double-click any existing text box from any tool** to re-edit it (double-click speed tunable between `150–700 ms` in Settings).
+  - Font size scales dynamically with stroke thickness (or `Mouse Wheel` / `Ctrl + MouseWheel`).
 
 ### 10. Real-time Gaussian Blur – Default Key: `X`
 * **Purpose**: Censor private details, emails, or personal images during live presentations and video recordings.
-* **Behavior**: Drag diagonally over any area. DrawIt applies real-time GPU Gaussian blur to the underlying desktop pixels inside the selected rectangle.
+* **Behavior**: Drag diagonally over any area to apply real-time GPU Gaussian blur. **While Blur is active, scrolling the mouse wheel adjusts blur intensity (`10%–100%`) live.**
 
 ### 11. Screen Snipping & Cropping – Default Key: `S`
 * **Purpose**: Region capture and instant export.
@@ -156,11 +158,12 @@ Organized into two distinct rows:
 * **Top Row (Core Colors)**: Red, Orange, Yellow, Green, Cyan, Blue, Purple, White, Black.
 * **Bottom Row (Designer Pastel Palette)**: Crimson, Coral, Amber, Lime, Teal, Indigo, Pink, Slate Light, Slate Dark.
 
-### Custom Hue Spectrum & Mixer
+### Custom Hue Spectrum, Editable HEX & Copy Button
 When you need an exact shade beyond presets:
 * **Continuous Hue Slider**: Full rainbow spectrum selector.
-* **Brightness / Saturation Grid**: Fine-tune darker or vivid tones.
-* **Live HEX Code**: Real-time display of the current hex value (e.g., `#007AFF`).
+* **Brightness / Saturation Slider**: Fine-tune darker or vivid tones.
+* **Editable `#HEX` Field**: Click the `#RRGGBB` input box to type or paste (`Ctrl + V`) any hex code manually (`#RGB` shorthand supported too). Typing 6 valid hex digits updates the color, sliders, and any active text box live; `Enter`/`Tab` or clicking away commits, and `Esc` reverts.
+* **One-Click Copy Hex Button**: Click the clipboard button right beside the `#HEX` field (even mid-edit, or press `Ctrl + C`) to copy the `#RRGGBB` value to the clipboard immediately.
 
 ### Stroke Thickness
 * **Quick Presets**: `2 px` (fine line), `4 px` (standard), `8 px` (bold), `12 px` (thick marker).
@@ -247,13 +250,10 @@ Accessible from the Logo menu or the System Tray right-click menu:
 
 ### 1. General Tab
 * **Language Switcher**: Automatically follows your Windows system language (launches in Hungarian if the OS is Hungarian; English for all other systems). Switch between **Magyar** and **English** anytime with one click.
-* **Global Activation Hotkey**: Choose your preferred global trigger:
-  - `Ctrl + 2` (Default)
-  - `F8`
-  - `Ctrl + Alt + D`
-  - `Win + Alt + D`
+* **Global Activation Hotkey**: Choose your preferred global trigger (`Ctrl + 2`, `F8`, `Ctrl + Alt + D`, or `Win + Alt + D`). Saving immediately re-registers only the selected hotkey live without restarting.
+* **Double-Click Speed (150–700 ms slider)**: Tune how long DrawIt waits for a second click when re-editing existing text boxes from any tool (default: `350 ms`).
 * **Launch on Windows Startup (Autostart)**: Register/unregister startup registry entry with one toggle.
-* **Automatic Update Checks**: Enable or disable background update queries.
+* **Automatic Update Checks**: Enable or disable background GitHub release checking (portable builds).
 
 ### 2. Keybindings Tab
 Every single tool key is fully rebindable:
@@ -285,7 +285,7 @@ DrawIt sits quietly in the Windows notification area:
 ## 11. Auto-Updater Mechanism
 
 * **Portable GitHub Version**: WinHttp background queries check the GitHub Releases API. When a new release is approved, DrawIt downloads the new executable, safely replaces the running file, and restarts.
-* **Microsoft Store Version**: Windows Store handles automatic background updates. The menu option launches the Store Product Detail Page directly.
+* **Microsoft Store Version**: Uses the native `Windows.Services.Store.StoreContext` API to detect Store updates automatically in the background, notify the user, and download/install updates in-app, plus opens the Store Product Detail Page on request.
 
 ---
 
@@ -302,16 +302,16 @@ DrawIt sits quietly in the Windows notification area:
 | **`C`** | **Circle / Ellipse** | Elliptical highlight |
 | **`N`** | **Numbered Badge** | Auto-incrementing step arrow (1, 2, 3...) |
 | **`V`** | **Bézier Curve** | Two-phase quadratic curved connector |
-| **`T`** | **Text** | Click-to-type with Unicode support |
-| **`X`** | **Gaussian Blur** | Real-time GPU blur for censorship |
-| **`S`** | **Snip** | Area selection with floating action bar |
-| **`I`** | **Pipette / Eyedropper**| 7× zoom loupe with real-time HEX preview |
+| **`T`** | **Text Box** | Multi-line word-wrapped box (`Enter`: newline, `Esc`/`Ctrl+Enter`: save, Shadow & Blur backdrop) |
+| **`X`** | **Gaussian Blur** | Real-time GPU blur (mouse wheel adjusts intensity `10%–100%`) |
+| **`S`** | **Snip** | Area selection with Copy, Copy Text (OCR), PNG & PDF actions |
+| **`I`** | **Pipette / Eyedropper**| 7× zoom loupe with real-time HEX/RGB preview |
 
 ### Spring Modifiers (Hold Key)
 | Combination | Behavior |
 | :--- | :--- |
 | **Hold `Shift`** | Temporarily activates **Line** tool |
-| **Hold `Ctrl`** | Temporarily activates **Arrow** tool |
+| **Hold `Ctrl`** | Temporarily activates **Arrow** tool (with `AltGr` protection for non-US layouts) |
 | **Hold `Ctrl + Shift`** | Temporarily activates **Numbered Badge Arrow** |
 | **Hold Tool Key** | Uses tool while held, reverts on release |
 
@@ -319,9 +319,10 @@ DrawIt sits quietly in the Windows notification area:
 | Shortcut / Action | Function |
 | :--- | :--- |
 | **`Ctrl + 2`** *(or `F8`, `Ctrl+Alt+D`, `Win+Alt+D`)* | Global hotkey to open/close drawing canvas |
-| **`Ctrl + MouseWheel`** | Adjust stroke thickness / font size (1–32 px) |
+| **`MouseWheel`** *(or `Ctrl + MouseWheel`)* | Adjust stroke thickness / font size (1–32 px), or Blur intensity (`10–100%`) |
+| **`Double-Click Text Box`** | Re-open any existing text box from any tool |
 | **`Right-Click`** | Dismiss menu / Cancel eyedropper or snip / Close overlay |
-| **`Esc`** | Cancel active snip / Discard text / Close overlay |
+| **`Esc`** | Save & close text box / Revert HEX edit / Cancel snip / Close overlay |
 | **`Ctrl + Z`** | Undo previous stroke |
 | **`Ctrl + Y`** | Redo stroke |
 | **`Delete`** | Clear canvas & reset number counter to 1 |

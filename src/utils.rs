@@ -1,13 +1,13 @@
 use std::mem;
 use std::ptr;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, ReleaseDC, SetDIBits,
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
 };
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Controls::Dialogs::{
     GetSaveFileNameW, OFN_EXPLORER, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
@@ -171,6 +171,31 @@ pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
     }
 }
 
+pub fn read_text_from_clipboard(hwnd: HWND) -> Option<String> {
+    unsafe {
+        if OpenClipboard(hwnd).is_err() {
+            return None;
+        }
+        let mut result: Option<String> = None;
+        // CF_UNICODETEXT = 13
+        if let Ok(handle) = GetClipboardData(13) {
+            let hglobal = HGLOBAL(handle.0);
+            let byte_size = GlobalSize(hglobal);
+            let ptr = GlobalLock(hglobal) as *const u16;
+            if !ptr.is_null() && byte_size >= 2 {
+                let max_u16 = byte_size / 2;
+                let slice = std::slice::from_raw_parts(ptr, max_u16);
+                let len = slice.iter().position(|&c| c == 0).unwrap_or(max_u16);
+                let raw = String::from_utf16_lossy(&slice[..len]);
+                result = Some(raw.replace("\r\n", "\n").replace('\r', "\n"));
+                let _ = GlobalUnlock(hglobal);
+            }
+        }
+        let _ = CloseClipboard();
+        result
+    }
+}
+
 pub fn prompt_save_file_path(
     owner_hwnd: HWND,
     default_filename: &str,
@@ -316,8 +341,54 @@ pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     (h, s, v)
 }
 
+/// Parses a `#RRGGBB` or `RRGGBB` hexadecimal color string into `(r, g, b)`.
+pub fn parse_hex_color(input: &str) -> Option<(u8, u8, u8)> {
+    let trimmed = input.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+/// Parses `#RRGGBB`, `RRGGBB`, or 3-digit `#RGB` / `RGB` shorthand into `(r, g, b)`.
+pub fn parse_hex_color_flexible(input: &str) -> Option<(u8, u8, u8)> {
+    if let Some(rgb) = parse_hex_color(input) {
+        return Some(rgb);
+    }
+    let trimmed = input.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut vals = [0u8; 3];
+        for (i, ch) in hex.as_bytes().iter().enumerate() {
+            let d = (*ch as char).to_digit(16)? as u8;
+            vals[i] = d * 17;
+        }
+        return Some((vals[0], vals[1], vals[2]));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{parse_hex_color, parse_hex_color_flexible};
+
+    #[test]
+    fn test_parse_hex_color() {
+        assert_eq!(parse_hex_color("#FF3B30"), Some((255, 59, 48)));
+        assert_eq!(parse_hex_color(" 1e90ff "), Some((30, 144, 255)));
+        assert_eq!(parse_hex_color("#FFF"), None);
+        assert_eq!(parse_hex_color("#GGGGGG"), None);
+
+        assert_eq!(parse_hex_color_flexible("#f80"), Some((255, 136, 0)));
+        assert_eq!(parse_hex_color_flexible("0aB"), Some((0, 170, 187)));
+        assert_eq!(parse_hex_color_flexible("#123456"), Some((18, 52, 86)));
+        assert_eq!(parse_hex_color_flexible("#12"), None);
+    }
+
     #[test]
     fn test_png_saving() {
         let pixels = vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];

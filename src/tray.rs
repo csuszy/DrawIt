@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, LoadImageW, PostQuitMessage,
+    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, LoadImageW, PostMessageW, PostQuitMessage,
     RegisterClassExW, SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW,
     TrackPopupMenu, GWLP_USERDATA, HICON, HMENU, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED,
     MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SM_CXSMICON, SM_CYSMICON,
@@ -29,6 +29,7 @@ use crate::models::ActiveModal;
 use crate::overlay::{hide_overlay, show_overlay, OverlayState, IS_OVERLAY_OPEN};
 
 const WM_TRAY_CALLBACK: u32 = WM_USER + 100;
+const WM_UPDATE_HOTKEY: u32 = WM_USER + 101;
 const HOTKEY_CTRL_2: i32 = 1;
 const HOTKEY_CTRL_ALT_D: i32 = 2;
 const HOTKEY_WIN_ALT_D: i32 = 3;
@@ -266,13 +267,17 @@ unsafe extern "system" fn tray_wndproc(
             LRESULT(0)
         }
 
+        WM_UPDATE_HOTKEY => {
+            let settings = crate::settings::get_settings();
+            register_configured_hotkey(hwnd, &settings.global_hotkey);
+            LRESULT(0)
+        }
+
         WM_DESTROY => {
             if !ptr.is_null() {
                 let state = &*ptr;
                 let _ = Shell_NotifyIconW(NIM_DELETE, &state.nid);
-                let _ = UnregisterHotKey(hwnd, HOTKEY_CTRL_2);
-                let _ = UnregisterHotKey(hwnd, HOTKEY_CTRL_ALT_D);
-                let _ = UnregisterHotKey(hwnd, HOTKEY_WIN_ALT_D);
+                unregister_all_hotkeys(hwnd);
             }
             PostQuitMessage(0);
             LRESULT(0)
@@ -398,17 +403,46 @@ pub fn init_tray_and_hotkeys(overlay_hwnd: HWND) -> Option<HWND> {
             *guard = Some(hwnd.0 as isize);
         }
 
-        // Register Global Hotkeys:
-        // 1. Primary: Ctrl + 2
-        let _ = RegisterHotKey(hwnd, HOTKEY_CTRL_2, MOD_CONTROL | MOD_NOREPEAT, 0x32);
-        // 2. Fallback: Ctrl + Alt + D
-        let _ = RegisterHotKey(hwnd, HOTKEY_CTRL_ALT_D, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x44);
-        // 3. Fallback: Win + Alt + D
-        let _ = RegisterHotKey(hwnd, HOTKEY_WIN_ALT_D, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 0x44);
-        // 4. Fallback: F8
-        let _ = RegisterHotKey(hwnd, HOTKEY_F8, MOD_NOREPEAT, 0x77);
+        let settings = crate::settings::get_settings();
+        register_configured_hotkey(hwnd, &settings.global_hotkey);
 
         Some(hwnd)
+    }
+}
+
+unsafe fn unregister_all_hotkeys(hwnd: HWND) {
+    let _ = UnregisterHotKey(hwnd, HOTKEY_CTRL_2);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_CTRL_ALT_D);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_WIN_ALT_D);
+    let _ = UnregisterHotKey(hwnd, HOTKEY_F8);
+}
+
+unsafe fn register_configured_hotkey(hwnd: HWND, hotkey: &str) {
+    unregister_all_hotkeys(hwnd);
+    match hotkey {
+        "F8" => {
+            let _ = RegisterHotKey(hwnd, HOTKEY_F8, MOD_NOREPEAT, 0x77);
+        }
+        "Ctrl+Alt+D" => {
+            let _ = RegisterHotKey(hwnd, HOTKEY_CTRL_ALT_D, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x44);
+        }
+        "Win+Alt+D" => {
+            let _ = RegisterHotKey(hwnd, HOTKEY_WIN_ALT_D, MOD_WIN | MOD_ALT | MOD_NOREPEAT, 0x44);
+        }
+        _ => {
+            let _ = RegisterHotKey(hwnd, HOTKEY_CTRL_2, MOD_CONTROL | MOD_NOREPEAT, 0x32);
+        }
+    }
+}
+
+pub fn update_global_hotkey() {
+    if let Ok(guard) = GLOBAL_TRAY_HWND.lock() {
+        if let Some(val) = *guard {
+            unsafe {
+                let hwnd = HWND(val as *mut core::ffi::c_void);
+                let _ = PostMessageW(hwnd, WM_UPDATE_HOTKEY, WPARAM(0), LPARAM(0));
+            }
+        }
     }
 }
 

@@ -4,7 +4,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetActiveWindow, SetCapture, SetFocus, VK_ESCAPE};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW,
@@ -12,9 +12,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DROPSHADOW, CS_HREDRAW,
     CS_VREDRAW, GWLP_USERDATA, HCURSOR, HICON, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IMAGE_ICON,
     LR_DEFAULTCOLOR, LR_SHARED, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    SW_HIDE, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::d2d::D2DContext;
@@ -42,6 +42,7 @@ pub struct DialogState {
     pub settings_tab: usize,
     pub rebinding_tool: Option<ToolMode>,
     pub hovered_btn: Option<ModalButton>,
+    pub is_dragging_dblclick_slider: bool,
     pub h_arrow: HCURSOR,
     pub h_hand: HCURSOR,
 }
@@ -65,6 +66,7 @@ impl DialogState {
             settings_tab: 0,
             rebinding_tool: None,
             hovered_btn: None,
+            is_dragging_dblclick_slider: false,
             h_arrow,
             h_hand,
         }
@@ -76,6 +78,7 @@ impl DialogState {
         self.settings_tab = 0;
         self.rebinding_tool = None;
         self.hovered_btn = None;
+        self.is_dragging_dblclick_slider = false;
 
         match modal {
             ActiveModal::About => {
@@ -83,12 +86,12 @@ impl DialogState {
                 self.height = 330.0;
             }
             ActiveModal::Help => {
-                self.width = 640.0;
-                self.height = 540.0;
+                self.width = 680.0;
+                self.height = 550.0;
             }
             ActiveModal::Settings => {
                 self.width = 660.0;
-                self.height = 650.0;
+                self.height = 708.0;
             }
             ActiveModal::None => {
                 unsafe { let _ = ShowWindow(self.hwnd, SW_HIDE); }
@@ -518,6 +521,33 @@ impl DialogState {
             }
             cur_y += 38.0;
 
+            // Double-click speed slider (150 - 700 ms)
+            let dbl_ms = self.temp_settings.double_click_ms.clamp(150, 700);
+            d2d.draw_text_simple(
+                &lang.settings_dblclick_speed(dbl_ms),
+                left_x + 8.0,
+                cur_y,
+                right_x,
+                cur_y + 18.0,
+                12.0,
+                (0.88, 0.90, 0.94, 1.0),
+                false,
+                false,
+            );
+            let sl_x1 = start_btn_x;
+            let sl_x2 = right_x - 16.0;
+            let sl_y = cur_y + 29.0;
+            let frac = ((dbl_ms as f32 - 150.0) / 550.0).clamp(0.0, 1.0);
+            let knob_x = sl_x1 + frac * (sl_x2 - sl_x1);
+
+            d2d.fill_rounded_rectangle(sl_x1, sl_y - 3.0, sl_x2, sl_y + 3.0, 3.0, (1.0, 1.0, 1.0, 0.14));
+            d2d.fill_rounded_rectangle(sl_x1, sl_y - 3.0, knob_x.max(sl_x1 + 4.0), sl_y + 3.0, 3.0, (0.04, 0.52, 1.0, 0.95));
+            d2d.fill_ellipse(knob_x, sl_y, 7.5, 7.5, (1.0, 1.0, 1.0, 1.0));
+            d2d.draw_ellipse(knob_x, sl_y, 7.5, 7.5, (0.04, 0.52, 1.0, 1.0), 2.0);
+            d2d.draw_text_simple("150 ms", sl_x1, sl_y + 10.0, sl_x1 + 60.0, sl_y + 24.0, 10.0, (0.60, 0.65, 0.75, 1.0), false, false);
+            d2d.draw_text_simple("700 ms", sl_x2 - 60.0, sl_y + 10.0, sl_x2, sl_y + 24.0, 10.0, (0.60, 0.65, 0.75, 1.0), false, false);
+            cur_y += 58.0;
+
             // Separator line 3
             d2d.draw_line(20.0, cur_y, mw - 20.0, cur_y, (1.0, 1.0, 1.0, 0.08), 1.0);
             cur_y += 14.0;
@@ -655,6 +685,7 @@ pub struct SettingsHitAreas {
     pub hk_rects: Vec<(String, (f32, f32, f32, f32))>,
     pub auto_r: (f32, f32, f32, f32),
     pub upd_r: (f32, f32, f32, f32),
+    pub dblclick_slider_r: (f32, f32, f32, f32),
     pub tool_key_rects: Vec<(ToolMode, (f32, f32, f32, f32))>,
     pub reset_kb_r: (f32, f32, f32, f32),
 }
@@ -693,6 +724,7 @@ impl DialogState {
 
         let auto_r = (left_x + 8.0, 316.0, right_x, 340.0);
         let upd_r = (left_x + 8.0, 350.0, right_x, 374.0);
+        let dblclick_slider_r = (start_btn_x, 404.0, right_x - 16.0, 434.0);
 
         // Tab 1
         let col1_x = start_btn_x;
@@ -736,8 +768,21 @@ impl DialogState {
             hk_rects,
             auto_r,
             upd_r,
+            dblclick_slider_r,
             tool_key_rects,
             reset_kb_r,
+        }
+    }
+
+    pub fn update_dblclick_slider(&mut self, mx: f32) {
+        let hits = self.get_settings_hit_areas();
+        let (x1, _, x2, _) = hits.dblclick_slider_r;
+        let frac = ((mx - x1) / (x2 - x1).max(1.0)).clamp(0.0, 1.0);
+        let raw_ms = 150.0 + frac * 550.0;
+        let snapped = (((raw_ms / 10.0).round() as u32) * 10).clamp(150, 700);
+        if self.temp_settings.double_click_ms != snapped {
+            self.temp_settings.double_click_ms = snapped;
+            self.render();
         }
     }
 }
@@ -803,6 +848,11 @@ unsafe extern "system" fn dialog_wndproc(
                 let mx = (lparam.0 & 0xFFFF) as i16 as f32;
                 let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
 
+                if state.is_dragging_dblclick_slider {
+                    state.update_dblclick_slider(mx);
+                    return LRESULT(0);
+                }
+
                 let close = state.get_close_btn_rect();
                 let act = state.get_act_btn_rect();
                 let web = state.get_website_btn_rect();
@@ -855,6 +905,7 @@ unsafe extern "system" fn dialog_wndproc(
                 if mx >= act.0 && mx <= act.2 && my >= act.1 && my <= act.3 {
                     if state.modal == ActiveModal::Settings {
                         save_settings(&state.temp_settings);
+                        crate::tray::update_global_hotkey();
                         crate::toast::show_toast(state.temp_settings.language.toast_settings_saved());
                     }
                     state.close();
@@ -914,6 +965,18 @@ unsafe extern "system" fn dialog_wndproc(
                             state.render();
                             return LRESULT(0);
                         }
+
+                        // Double-click speed slider
+                        if mx >= hits.dblclick_slider_r.0 - 8.0
+                            && mx <= hits.dblclick_slider_r.2 + 8.0
+                            && my >= hits.dblclick_slider_r.1
+                            && my <= hits.dblclick_slider_r.3
+                        {
+                            state.is_dragging_dblclick_slider = true;
+                            SetCapture(hwnd);
+                            state.update_dblclick_slider(mx);
+                            return LRESULT(0);
+                        }
                     } else {
                         // Tab 1: Keybindings
                         for &(tool, r) in &hits.tool_key_rects {
@@ -937,6 +1000,17 @@ unsafe extern "system" fn dialog_wndproc(
                             return LRESULT(0);
                         }
                     }
+                }
+            }
+            LRESULT(0)
+        }
+
+        WM_LBUTTONUP => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                if state.is_dragging_dblclick_slider {
+                    state.is_dragging_dblclick_slider = false;
+                    let _ = ReleaseCapture();
                 }
             }
             LRESULT(0)
@@ -974,6 +1048,7 @@ unsafe extern "system" fn dialog_wndproc(
                 // Return saves in Settings
                 if key == 0x0D /* VK_RETURN */ && state.modal == ActiveModal::Settings {
                     save_settings(&state.temp_settings);
+                    crate::tray::update_global_hotkey();
                     crate::toast::show_toast(state.temp_settings.language.toast_settings_saved());
                     state.close();
                     return LRESULT(0);
@@ -1015,6 +1090,7 @@ unsafe extern "system" fn dialog_wndproc(
                                 || hits.hk_rects.iter().any(|(_, r)| mx >= r.0 && mx <= r.2 && my >= r.1 && my <= r.3)
                                 || (mx >= hits.auto_r.0 && mx <= hits.auto_r.2 && my >= hits.auto_r.1 && my <= hits.auto_r.3)
                                 || (mx >= hits.upd_r.0 && mx <= hits.upd_r.2 && my >= hits.upd_r.1 && my <= hits.upd_r.3)
+                                || (mx >= hits.dblclick_slider_r.0 - 8.0 && mx <= hits.dblclick_slider_r.2 + 8.0 && my >= hits.dblclick_slider_r.1 && my <= hits.dblclick_slider_r.3)
                         } else {
                             hits.tool_key_rects.iter().any(|(_, r)| mx >= r.0 && mx <= r.2 && my >= r.1 && my <= r.3)
                                 || (mx >= hits.reset_kb_r.0 && mx <= hits.reset_kb_r.2 && my >= hits.reset_kb_r.1 && my <= hits.reset_kb_r.3)

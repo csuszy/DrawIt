@@ -11,6 +11,7 @@ pub struct AppSettings {
     pub check_updates: bool,
     pub last_color: (u8, u8, u8),
     pub last_thickness: f32,
+    pub double_click_ms: u32,
     pub keybindings: ToolKeybindings,
 }
 
@@ -23,6 +24,7 @@ impl Default for AppSettings {
             check_updates: true,
             last_color: (255, 59, 48),
             last_thickness: 4.0,
+            double_click_ms: 350,
             keybindings: ToolKeybindings::default(),
         }
     }
@@ -150,6 +152,7 @@ pub fn load_settings() -> AppSettings {
                     defaults.check_updates = parse_bool(&text, "check_updates", defaults.check_updates);
                     defaults.last_color = parse_color(&text, defaults.last_color);
                     defaults.last_thickness = parse_f32(&text, "last_thickness", defaults.last_thickness);
+                    defaults.double_click_ms = (parse_f32(&text, "double_click_ms", defaults.double_click_ms as f32).round() as u32).clamp(150, 700);
 
                     let mut kb = ToolKeybindings::default();
                     kb.freehand = parse_char(&text, "freehand", kb.freehand);
@@ -182,13 +185,14 @@ pub fn save_settings(s: &AppSettings) {
 
     let kb = &s.keybindings;
     let json = format!(
-        "{{\n  \"language\": \"{}\",\n  \"global_hotkey\": \"{}\",\n  \"autostart\": {},\n  \"check_updates\": {},\n  \"last_color\": [{}, {}, {}],\n  \"last_thickness\": {:.1},\n  \"keybindings\": {{\n    \"freehand\": \"{}\",\n    \"line\": \"{}\",\n    \"arrow\": \"{}\",\n    \"rectangle\": \"{}\",\n    \"filled_rectangle\": \"{}\",\n    \"circle\": \"{}\",\n    \"badge\": \"{}\",\n    \"curve\": \"{}\",\n    \"text\": \"{}\",\n    \"blur\": \"{}\",\n    \"snip\": \"{}\",\n    \"pipette\": \"{}\"\n  }}\n}}\n",
+        "{{\n  \"language\": \"{}\",\n  \"global_hotkey\": \"{}\",\n  \"autostart\": {},\n  \"check_updates\": {},\n  \"last_color\": [{}, {}, {}],\n  \"last_thickness\": {:.1},\n  \"double_click_ms\": {},\n  \"keybindings\": {{\n    \"freehand\": \"{}\",\n    \"line\": \"{}\",\n    \"arrow\": \"{}\",\n    \"rectangle\": \"{}\",\n    \"filled_rectangle\": \"{}\",\n    \"circle\": \"{}\",\n    \"badge\": \"{}\",\n    \"curve\": \"{}\",\n    \"text\": \"{}\",\n    \"blur\": \"{}\",\n    \"snip\": \"{}\",\n    \"pipette\": \"{}\"\n  }}\n}}\n",
         s.language.as_str(),
         s.global_hotkey,
         s.autostart,
         s.check_updates,
         s.last_color.0, s.last_color.1, s.last_color.2,
         s.last_thickness,
+        s.double_click_ms.clamp(150, 700),
         kb.freehand,
         kb.line,
         kb.arrow,
@@ -234,6 +238,7 @@ mod tests {
   "check_updates": false,
   "last_color": [10, 200, 50],
   "last_thickness": 8.5,
+  "double_click_ms": 480,
   "keybindings": {
     "freehand": "B",
     "line": "K",
@@ -247,6 +252,7 @@ mod tests {
         assert_eq!(parse_bool(json, "check_updates", true), false);
         assert_eq!(parse_color(json, (0, 0, 0)), (10, 200, 50));
         assert_eq!(parse_f32(json, "last_thickness", 4.0), 8.5);
+        assert_eq!(parse_f32(json, "double_click_ms", 350.0) as u32, 480);
         assert_eq!(parse_char(json, "freehand", 'P'), 'B');
         assert_eq!(parse_char(json, "line", 'L'), 'K');
         assert_eq!(parse_char(json, "arrow", 'A'), 'A');

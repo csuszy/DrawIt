@@ -9,7 +9,7 @@
   <Identity
     Name="csuszy.DrawIt-DrawonScreen"
     Publisher="CN=0D299B98-5051-435C-8BB5-970045368EEC"
-    Version="0.3.0.0"
+    Version="0.5.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>

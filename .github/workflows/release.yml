@@ -41,4 +41,5 @@ jobs:
             Release_Artifacts/DrawIt.exe
             DrawIt.msix
             DrawIt - Draw on Screen Installer.exe
+          body_path: RELEASE_NOTES.md
           generate_release_notes: true

@@ -12,18 +12,20 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, SRCCOPY,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
-    UnregisterHotKey, HOT_KEY_MODIFIERS, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_F1, VK_MENU, VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetActiveWindow, SetCapture, SetFocus,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_LEFT, VK_MENU,
+    VK_RETURN, VK_RIGHT, VK_RMENU, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetCursorPos, GetSystemMetrics, LoadCursorW, LoadImageW,
-    PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow,
-    SetWindowLongPtrW, GetWindowLongPtrW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
-    HCURSOR, HICON, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
-    IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
-    SW_HIDE, SW_SHOW, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN,
-    WM_SETCURSOR, WM_SETICON, WM_TIMER, WM_MOUSEWHEEL, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetCursorPos, GetSystemMetrics, KillTimer, LoadCursorW,
+    LoadImageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, GetWindowLongPtrW, SetWindowPos, ShowWindow, CS_HREDRAW,
+    CS_VREDRAW, GWLP_USERDATA, HCURSOR, HICON, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND,
+    IDC_IBEAM, IDC_SIZEALL, IDC_SIZEWE, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, SM_CXICON,
+    SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE, SW_SHOW, WM_ACTIVATE, WM_CHAR, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETICON, WM_SYSKEYDOWN,
+    WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::d2d::D2DContext;
@@ -31,9 +33,18 @@ use crate::models::{ActiveModal, CanvasMode, DrawAction, DrawingHistory, ToolMod
 use crate::screen::{bgra_to_rgba, capture_screen, crop_bgra, ScreenCapture};
 use crate::toolbar::{HitTestResult, OpenPopup, PopupAction, Toolbar, ToolbarItem};
 use crate::utils::{
-    copy_bgra_to_clipboard, create_anchor_for_monitor_by_cursor,
-    save_pdf_dialog, save_png_dialog,
+    copy_bgra_to_clipboard, copy_text_to_clipboard, create_anchor_for_monitor_by_cursor,
+    read_text_from_clipboard, save_pdf_dialog, save_png_dialog,
 };
+
+const TIMER_TEXT_CARET: usize = 9997;
+const TIMER_DBLCLICK_TEXT: usize = 9996;
+const TIMER_HEX_COPIED: usize = 9995;
+
+#[inline]
+unsafe fn is_phys_down(vk: i32) -> bool {
+    (GetAsyncKeyState(vk) as u16 & 0x8000) != 0
+}
 
 pub static IS_OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -58,6 +69,64 @@ pub enum ModalButton {
     Action,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextDragMode {
+    None,
+    MovingBox,
+    ResizingLeft,
+    ResizingRight,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextHoverZone {
+    MoveGrip,
+    ResizeLeft,
+    ResizeRight,
+    ShadowBtn,
+    BgBtn,
+    DoneBtn,
+    InsideText,
+}
+
+#[derive(Clone, Debug)]
+pub struct TextEditorState {
+    pub pos: (f32, f32),
+    pub width: f32,
+    pub text: String,
+    pub cursor_idx: usize,
+    pub select_all: bool,
+    pub color: (u8, u8, u8),
+    pub font_size: f32,
+    pub has_shadow: bool,
+    pub has_background: bool,
+    pub insert_index: Option<usize>,
+    pub restore_tool: Option<ToolMode>,
+    pub restore_base_tool: Option<ToolMode>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingDoubleClick {
+    pub down_time: std::time::Instant,
+    pub pos: (f32, f32),
+    pub text_idx: usize,
+    pub pre_click_action_len: usize,
+    pub pre_click_next_number: usize,
+    pub created_bend_phase: bool,
+    pub deferred_new_text: bool,
+}
+
+pub struct TextEditorLayout {
+    pub box_rect: (f32, f32, f32, f32),
+    pub bar_rect: (f32, f32, f32, f32),
+    pub grip_rect: (f32, f32, f32, f32),
+    pub shadow_btn: (f32, f32, f32, f32),
+    pub bg_btn: (f32, f32, f32, f32),
+    pub done_btn: (f32, f32, f32, f32),
+    pub left_handle: (f32, f32, f32, f32),
+    pub right_handle: (f32, f32, f32, f32),
+    pub top_move_strip: (f32, f32, f32, f32),
+}
+
 pub struct OverlayState {
     pub hwnd: HWND,
     pub capture: ScreenCapture,
@@ -80,10 +149,20 @@ pub struct OverlayState {
     pub draw_current: (f32, f32),
     pub curve_phase: CurvePhase,
 
-    // Inline text editing
-    pub text_pos: Option<(f32, f32)>,
-    pub text_buffer: String,
+    // Inline text box editing
+    pub text_editor: Option<TextEditorState>,
     pub text_cursor_visible: bool,
+    pub text_drag_mode: TextDragMode,
+    pub text_drag_start_mouse: (f32, f32),
+    pub text_drag_start_pos: (f32, f32),
+    pub text_drag_start_width: f32,
+    pub is_creating_text_box: bool,
+    pub text_create_start: (f32, f32),
+    pub hovered_text_zone: Option<TextHoverZone>,
+    pub text_default_shadow: bool,
+    pub text_default_background: bool,
+    pub pending_dblclick: Option<PendingDoubleClick>,
+    pub pre_click_snapshot: Option<(usize, usize, (f32, f32))>,
 
     // Snipping tool
     pub is_snipping: bool,
@@ -97,6 +176,7 @@ pub struct OverlayState {
     pub h_ibeam: HCURSOR,
     pub h_hand: HCURSOR,
     pub h_sizeall: HCURSOR,
+    pub h_sizewe: HCURSOR,
 
     // Suppress toolbar rendering during screen capture export
     pub hide_toolbar_during_capture: bool,
@@ -112,7 +192,7 @@ pub struct OverlayState {
     pub previous_tool_before_pipette: ToolMode,
     pub base_tool: ToolMode,
     pub active_spring_tool: Option<ToolMode>,
-    pub held_key_down: Option<(u32, std::time::Instant)>,
+    pub held_tool_keys: Vec<(u32, ToolMode, std::time::Instant)>,
     pub ctrl_used_for_shortcut: bool,
     pub temp_settings: crate::settings::AppSettings,
     pub settings_tab: usize,
@@ -124,13 +204,14 @@ pub struct OverlayState {
 
 impl OverlayState {
     pub fn new(hwnd: HWND, capture: ScreenCapture) -> Self {
-        let (h_cross, h_arrow, h_ibeam, h_hand, h_sizeall) = unsafe {
+        let (h_cross, h_arrow, h_ibeam, h_hand, h_sizeall, h_sizewe) = unsafe {
             (
                 LoadCursorW(None, IDC_CROSS).unwrap_or_default(),
                 LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 LoadCursorW(None, IDC_IBEAM).unwrap_or_default(),
                 LoadCursorW(None, IDC_HAND).unwrap_or_default(),
                 LoadCursorW(None, IDC_SIZEALL).unwrap_or_default(),
+                LoadCursorW(None, IDC_SIZEWE).unwrap_or_default(),
             )
         };
 
@@ -157,9 +238,19 @@ impl OverlayState {
             draw_start: (0.0, 0.0),
             draw_current: (0.0, 0.0),
             curve_phase: CurvePhase::Idle,
-            text_pos: None,
-            text_buffer: String::new(),
+            text_editor: None,
             text_cursor_visible: true,
+            text_drag_mode: TextDragMode::None,
+            text_drag_start_mouse: (0.0, 0.0),
+            text_drag_start_pos: (0.0, 0.0),
+            text_drag_start_width: 360.0,
+            is_creating_text_box: false,
+            text_create_start: (0.0, 0.0),
+            hovered_text_zone: None,
+            text_default_shadow: true,
+            text_default_background: false,
+            pending_dblclick: None,
+            pre_click_snapshot: None,
             is_snipping: false,
             snip_start: (0.0, 0.0),
             snip_rect: None,
@@ -168,6 +259,7 @@ impl OverlayState {
             h_ibeam,
             h_hand,
             h_sizeall,
+            h_sizewe,
             hide_toolbar_during_capture: false,
             toast_message: None,
             toast_until: std::time::Instant::now(),
@@ -178,7 +270,7 @@ impl OverlayState {
             previous_tool_before_pipette: ToolMode::Freehand,
             base_tool: ToolMode::Freehand,
             active_spring_tool: None,
-            held_key_down: None,
+            held_tool_keys: Vec::new(),
             ctrl_used_for_shortcut: false,
             temp_settings: settings,
             settings_tab: 0,
@@ -235,19 +327,220 @@ impl OverlayState {
     }
 
     pub fn commit_text_if_any(&mut self) {
-        if let Some(pos) = self.text_pos.take() {
-            let trimmed = self.text_buffer.trim();
-            if !trimmed.is_empty() {
-                let font_size = self.toolbar.thickness * 3.5 + 14.0;
-                self.history.push(DrawAction::Text {
-                    pos,
-                    text: trimmed.to_string(),
-                    color: self.toolbar.color,
-                    font_size,
-                });
-            }
-            self.text_buffer.clear();
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_TEXT_CARET);
         }
+        self.text_drag_mode = TextDragMode::None;
+        self.hovered_text_zone = None;
+
+        if let Some(ed) = self.text_editor.take() {
+            let trimmed = ed.text.trim_matches(|c| c == '\r' || c == ' ');
+            // Keep internal newlines, trim trailing empty blank lines/whitespace if wholly empty
+            if !ed.text.trim().is_empty() {
+                let final_text = ed.text.trim_end().to_string();
+                let action = DrawAction::Text {
+                    pos: ed.pos,
+                    width: ed.width,
+                    text: if final_text.is_empty() { trimmed.to_string() } else { final_text },
+                    color: ed.color,
+                    font_size: ed.font_size,
+                    has_shadow: ed.has_shadow,
+                    has_background: ed.has_background,
+                };
+                if let Some(idx) = ed.insert_index {
+                    let safe_idx = idx.min(self.history.actions.len());
+                    self.history.actions.insert(safe_idx, action);
+                    self.history.redo_stack.clear();
+                } else {
+                    self.history.push(action);
+                }
+            }
+            if let Some(tool) = ed.restore_tool {
+                self.toolbar.active_tool = tool;
+            }
+            if let Some(base) = ed.restore_base_tool {
+                self.base_tool = base;
+            }
+        }
+    }
+
+    pub fn open_new_text_box(&mut self, mut pos: (f32, f32), raw_width: f32) {
+        let canvas_x = pos.0 + self.capture.left as f32;
+        let canvas_y = pos.1 + self.capture.top as f32;
+        let (min_x, max_x) = self
+            .capture
+            .monitors
+            .iter()
+            .find(|m| {
+                canvas_x >= m.x as f32
+                    && canvas_x < (m.x + m.width) as f32
+                    && canvas_y >= m.y as f32
+                    && canvas_y < (m.y + m.height) as f32
+            })
+            .map(|m| {
+                let ml = (m.x - self.capture.left) as f32;
+                (ml + 10.0, ml + m.width as f32 - 10.0)
+            })
+            .unwrap_or((10.0, self.capture.width as f32 - 10.0));
+        let max_w = (max_x - min_x).max(120.0);
+        let width = raw_width.clamp(120.0, 1800.0_f32.min(max_w));
+        pos.0 = pos.0.clamp(min_x, (max_x - width).max(min_x));
+        let font_size = self.toolbar.thickness * 3.5 + 14.0;
+        self.text_editor = Some(TextEditorState {
+            pos,
+            width,
+            text: String::new(),
+            cursor_idx: 0,
+            select_all: false,
+            color: self.toolbar.color,
+            font_size,
+            has_shadow: self.text_default_shadow,
+            has_background: self.text_default_background,
+            insert_index: None,
+            restore_tool: None,
+            restore_base_tool: None,
+        });
+        self.text_cursor_visible = true;
+        self.text_drag_mode = TextDragMode::None;
+        unsafe {
+            let _ = SetTimer(self.hwnd, TIMER_TEXT_CARET, 530, None);
+        }
+    }
+
+    pub fn open_existing_text_box(&mut self, action_idx: usize) {
+        if action_idx >= self.history.actions.len() {
+            return;
+        }
+        let removed = self.history.actions.remove(action_idx);
+        if let DrawAction::Text {
+            pos,
+            width,
+            text,
+            color,
+            font_size,
+            has_shadow,
+            has_background,
+        } = removed
+        {
+            let prev_tool = self.toolbar.active_tool;
+            let prev_base = self.base_tool;
+            self.toolbar.set_color_rgb(color);
+            self.toolbar.thickness = ((font_size - 14.0) / 3.5).clamp(1.0, 32.0);
+            self.text_default_shadow = has_shadow;
+            self.text_default_background = has_background;
+
+            let restore_tool = if prev_tool != ToolMode::Text {
+                Some(prev_tool)
+            } else {
+                None
+            };
+            let restore_base = if prev_base != ToolMode::Text {
+                Some(prev_base)
+            } else {
+                None
+            };
+
+            let end_idx = text.len();
+            self.text_editor = Some(TextEditorState {
+                pos,
+                width,
+                text,
+                cursor_idx: end_idx,
+                select_all: false,
+                color,
+                font_size,
+                has_shadow,
+                has_background,
+                insert_index: Some(action_idx),
+                restore_tool,
+                restore_base_tool: restore_base,
+            });
+            self.text_cursor_visible = true;
+            self.text_drag_mode = TextDragMode::None;
+            unsafe {
+                let _ = SetTimer(self.hwnd, TIMER_TEXT_CARET, 530, None);
+            }
+        }
+    }
+
+    pub fn hit_text_index(&self, mx: f32, my: f32) -> Option<usize> {
+        let d2d = self.d2d.as_ref()?;
+        for (idx, action) in self.history.actions.iter().enumerate().rev() {
+            if let DrawAction::Text { pos, width, text, font_size, .. } = action {
+                let (w, h) = d2d.measure_text_box_size(text, *width, *font_size);
+                if mx >= pos.0 - 4.0 && mx <= pos.0 + w + 4.0 && my >= pos.1 - 4.0 && my <= pos.1 + h + 4.0 {
+                    return Some(idx);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn get_text_editor_layout(&self) -> Option<TextEditorLayout> {
+        let ed = self.text_editor.as_ref()?;
+        let d2d = self.d2d.as_ref()?;
+        let placeholder = self.toolbar.language.text_placeholder();
+        let measure_str = if ed.text.is_empty() { placeholder } else { &ed.text };
+        let (box_w, box_h) = d2d.measure_text_box_size(measure_str, ed.width, ed.font_size);
+        let l = ed.pos.0;
+        let t = ed.pos.1;
+        let r = l + box_w;
+        let b = t + box_h;
+
+        let bar_w = 248.0;
+        let bar_h = 28.0;
+        let max_w = self.capture.width as f32;
+        let bar_x = l.clamp(8.0, (max_w - bar_w - 8.0).max(8.0));
+        let bar_y = if t >= bar_h + 14.0 { t - bar_h - 8.0 } else { b + 8.0 };
+
+        let grip_rect = (bar_x + 2.0, bar_y + 2.0, bar_x + 30.0, bar_y + bar_h - 2.0);
+        let shadow_btn = (bar_x + 34.0, bar_y + 3.0, bar_x + 114.0, bar_y + bar_h - 3.0);
+        let bg_btn = (bar_x + 118.0, bar_y + 3.0, bar_x + 202.0, bar_y + bar_h - 3.0);
+        let done_btn = (bar_x + 206.0, bar_y + 3.0, bar_x + bar_w - 3.0, bar_y + bar_h - 3.0);
+
+        Some(TextEditorLayout {
+            box_rect: (l, t, r, b),
+            bar_rect: (bar_x, bar_y, bar_x + bar_w, bar_y + bar_h),
+            grip_rect,
+            shadow_btn,
+            bg_btn,
+            done_btn,
+            left_handle: (l - 9.0, t, l + 7.0, b),
+            right_handle: (r - 7.0, t, r + 9.0, b),
+            top_move_strip: (l + 8.0, t - 7.0, r - 8.0, t + 5.0),
+        })
+    }
+
+    pub fn hit_text_editor_zone(&self, mx: f32, my: f32) -> Option<TextHoverZone> {
+        let lay = self.get_text_editor_layout()?;
+        let in_rect = |rect: (f32, f32, f32, f32)| -> bool {
+            mx >= rect.0 && mx <= rect.2 && my >= rect.1 && my <= rect.3
+        };
+        if in_rect(lay.done_btn) {
+            return Some(TextHoverZone::DoneBtn);
+        }
+        if in_rect(lay.shadow_btn) {
+            return Some(TextHoverZone::ShadowBtn);
+        }
+        if in_rect(lay.bg_btn) {
+            return Some(TextHoverZone::BgBtn);
+        }
+        if in_rect(lay.grip_rect) {
+            return Some(TextHoverZone::MoveGrip);
+        }
+        if in_rect(lay.left_handle) {
+            return Some(TextHoverZone::ResizeLeft);
+        }
+        if in_rect(lay.right_handle) {
+            return Some(TextHoverZone::ResizeRight);
+        }
+        if in_rect(lay.top_move_strip) {
+            return Some(TextHoverZone::MoveGrip);
+        }
+        if in_rect(lay.box_rect) {
+            return Some(TextHoverZone::InsideText);
+        }
+        None
     }
 
     /// Computes the exact layout and interactive regions for the snip action buttons
@@ -322,8 +615,11 @@ impl OverlayState {
     pub fn render_brush_cursor(&self, d2d: &D2DContext) {
         let (mx, my) = self.draw_current;
 
-        // Do not render brush cursor over toolbar, popups or snip controls
-        if self.toolbar.is_inside(mx, my) || self.is_over_snip_bar(mx, my) {
+        // Do not render brush cursor over text editor, toolbar, popups or snip controls
+        if self.text_editor.is_some()
+            || self.toolbar.is_inside(mx, my)
+            || self.is_over_snip_bar(mx, my)
+        {
             return;
         }
 
@@ -762,21 +1058,162 @@ impl OverlayState {
             d2d.fill_ellipse(self.draw_current.0, self.draw_current.1, 3.0, 3.0, (0.04, 0.52, 1.0, 0.9));
         }
 
-        // 4. Render Active Inline Text Editing
-        if let Some(pos) = self.text_pos {
+        // Live preview for Drag-to-Create TextBox
+        if self.is_creating_text_box {
+            let dx = (self.draw_current.0 - self.text_create_start.0).abs();
+            let dy = (self.draw_current.1 - self.text_create_start.1).abs();
+            if dx >= 10.0 || dy >= 10.0 {
+                let l = self.text_create_start.0.min(self.draw_current.0);
+                let t = self.text_create_start.1.min(self.draw_current.1);
+                let w = dx.max(120.0);
+                let h = (self.toolbar.thickness * 3.5 + 14.0) * 1.35 + 12.0;
+                d2d.fill_rounded_rectangle(l, t, l + w, t + h, 6.0, (0.04, 0.52, 1.0, 0.14));
+                d2d.draw_rounded_rectangle(l, t, l + w, t + h, 6.0, (0.22, 0.74, 0.97, 0.85), 1.5);
+            }
+        }
+
+        // 4. Render Active Inline Text Box Editing
+        if let Some(ed) = &self.text_editor {
+            let allow_desktop_blur = matches!(
+                self.toolbar.canvas_mode,
+                CanvasMode::Transparent | CanvasMode::Blurred
+            );
+            let blur_bmp = if ed.has_background && allow_desktop_blur {
+                self.get_or_create_blur_bitmap(d2d, 0.45)
+            } else {
+                None
+            };
             let col = (
-                (self.toolbar.color.0 as f32) / 255.0,
-                (self.toolbar.color.1 as f32) / 255.0,
-                (self.toolbar.color.2 as f32) / 255.0,
+                (ed.color.0 as f32) / 255.0,
+                (ed.color.1 as f32) / 255.0,
+                (ed.color.2 as f32) / 255.0,
                 1.0,
             );
-            let font_size = self.toolbar.thickness * 3.5 + 14.0;
-            let display_text = if self.text_cursor_visible {
-                format!("{}|", self.text_buffer)
-            } else {
-                format!("{} ", self.text_buffer)
-            };
-            d2d.draw_text_simple(&display_text, pos.0, pos.1, pos.0 + 800.0, pos.1 + font_size + 10.0, font_size, col, true, false);
+            let placeholder = self.toolbar.language.text_placeholder();
+
+            if ed.select_all && !ed.text.is_empty() {
+                let (bw, bh) = d2d.measure_text_box_size(&ed.text, ed.width, ed.font_size);
+                d2d.fill_rounded_rectangle(
+                    ed.pos.0 + 4.0,
+                    ed.pos.1 + 3.0,
+                    ed.pos.0 + bw - 4.0,
+                    ed.pos.1 + bh - 3.0,
+                    5.0,
+                    (0.04, 0.52, 1.0, 0.28),
+                );
+            }
+
+            let (_bw, _bh) = d2d.draw_text_box_content(
+                &ed.text,
+                ed.pos,
+                ed.width,
+                col,
+                ed.font_size,
+                ed.has_shadow,
+                ed.has_background,
+                blur_bmp.as_ref(),
+                Some(placeholder),
+            );
+
+            if !self.hide_toolbar_during_capture {
+                if let Some(lay) = self.get_text_editor_layout() {
+                    let (l, t, r, b) = lay.box_rect;
+
+                    // Outer active editing frame
+                    d2d.draw_rounded_rectangle(l, t, r, b, 8.0, (0.22, 0.74, 0.97, 0.85), 1.5);
+
+                    // Left & Right resize pill handles
+                    let mid_y = (t + b) / 2.0;
+                    let draw_side_handle = |cx: f32, hovered: bool| {
+                        let hcol = if hovered { (0.22, 0.74, 0.97, 1.0) } else { (1.0, 1.0, 1.0, 0.95) };
+                        d2d.fill_rounded_rectangle(cx - 3.5, mid_y - 11.0, cx + 3.5, mid_y + 11.0, 3.5, hcol);
+                        d2d.draw_rounded_rectangle(cx - 3.5, mid_y - 11.0, cx + 3.5, mid_y + 11.0, 3.5, (0.04, 0.52, 1.0, 1.0), 1.2);
+                    };
+                    draw_side_handle(l, self.hovered_text_zone == Some(TextHoverZone::ResizeLeft) || self.text_drag_mode == TextDragMode::ResizingLeft);
+                    draw_side_handle(r, self.hovered_text_zone == Some(TextHoverZone::ResizeRight) || self.text_drag_mode == TextDragMode::ResizingRight);
+
+                    // Floating mini-bar (Move Grip + Shadow toggle + Blur Backdrop toggle + Done)
+                    let (bx1, by1, bx2, by2) = lay.bar_rect;
+                    d2d.fill_rounded_rectangle(bx1, by1, bx2, by2, 8.0, (0.09, 0.11, 0.16, 0.94));
+                    d2d.draw_rounded_rectangle(bx1, by1, bx2, by2, 8.0, (1.0, 1.0, 1.0, 0.22), 1.0);
+
+                    // Move grip
+                    let gx1 = lay.grip_rect.0;
+                    let gy1 = lay.grip_rect.1;
+                    let gx2 = lay.grip_rect.2;
+                    let gy2 = lay.grip_rect.3;
+                    if self.hovered_text_zone == Some(TextHoverZone::MoveGrip) || self.text_drag_mode == TextDragMode::MovingBox {
+                        d2d.fill_rounded_rectangle(gx1, gy1, gx2, gy2, 5.0, (1.0, 1.0, 1.0, 0.15));
+                    }
+                    d2d.draw_move_grip_icon((gx1 + gx2) / 2.0, (gy1 + gy2) / 2.0, (0.78, 0.84, 0.92, 1.0));
+
+                    // Shadow toggle button
+                    let sh_r = lay.shadow_btn;
+                    let sh_hov = self.hovered_text_zone == Some(TextHoverZone::ShadowBtn);
+                    let sh_bg = if ed.has_shadow {
+                        if sh_hov { (0.04, 0.52, 1.0, 0.95) } else { (0.04, 0.52, 1.0, 0.78) }
+                    } else if sh_hov {
+                        (1.0, 1.0, 1.0, 0.15)
+                    } else {
+                        (1.0, 1.0, 1.0, 0.05)
+                    };
+                    d2d.fill_rounded_rectangle(sh_r.0, sh_r.1, sh_r.2, sh_r.3, 5.0, sh_bg);
+                    d2d.draw_text_simple(
+                        self.toolbar.language.text_shadow_label(),
+                        sh_r.0,
+                        sh_r.1,
+                        sh_r.2,
+                        sh_r.3,
+                        11.0,
+                        if ed.has_shadow { (1.0, 1.0, 1.0, 1.0) } else { (0.78, 0.82, 0.88, 1.0) },
+                        ed.has_shadow,
+                        true,
+                    );
+
+                    // Backdrop (Blur) toggle button
+                    let bg_r = lay.bg_btn;
+                    let bg_hov = self.hovered_text_zone == Some(TextHoverZone::BgBtn);
+                    let bg_fill = if ed.has_background {
+                        if bg_hov { (0.04, 0.52, 1.0, 0.95) } else { (0.04, 0.52, 1.0, 0.78) }
+                    } else if bg_hov {
+                        (1.0, 1.0, 1.0, 0.15)
+                    } else {
+                        (1.0, 1.0, 1.0, 0.05)
+                    };
+                    d2d.fill_rounded_rectangle(bg_r.0, bg_r.1, bg_r.2, bg_r.3, 5.0, bg_fill);
+                    d2d.draw_text_simple(
+                        self.toolbar.language.text_bg_label(),
+                        bg_r.0,
+                        bg_r.1,
+                        bg_r.2,
+                        bg_r.3,
+                        11.0,
+                        if ed.has_background { (1.0, 1.0, 1.0, 1.0) } else { (0.78, 0.82, 0.88, 1.0) },
+                        ed.has_background,
+                        true,
+                    );
+
+                    // Done button
+                    let dn_r = lay.done_btn;
+                    let dn_hov = self.hovered_text_zone == Some(TextHoverZone::DoneBtn);
+                    let dn_fill = if dn_hov { (0.16, 0.72, 0.36, 0.95) } else { (0.16, 0.72, 0.36, 0.75) };
+                    d2d.fill_rounded_rectangle(dn_r.0, dn_r.1, dn_r.2, dn_r.3, 5.0, dn_fill);
+                    d2d.draw_checkmark_icon((dn_r.0 + dn_r.2) / 2.0, (dn_r.1 + dn_r.3) / 2.0, 6.0, (1.0, 1.0, 1.0, 1.0), 1.8);
+
+                    // Blinking caret at exact wrapped position
+                    if self.text_cursor_visible {
+                        let (cx, cy, ch) = d2d.caret_rect_in_text_box(&ed.text, ed.width, ed.font_size, ed.cursor_idx);
+                        d2d.draw_line(
+                            l + cx,
+                            t + cy + 1.0,
+                            l + cx,
+                            t + cy + ch - 1.0,
+                            (col.0, col.1, col.2, 0.95),
+                            2.0,
+                        );
+                    }
+                }
+            }
         }
 
         // 5. Render Snipping Tool Overlay
@@ -837,8 +1274,8 @@ impl OverlayState {
         match self.active_modal {
             ActiveModal::None => None,
             ActiveModal::Help => {
-                let mw = 620.0;
-                let mh = 530.0;
+                let mw = 680.0;
+                let mh = 550.0;
                 let mx = (mon_x + (mon_w - mw) / 2.0).max(mon_x + 10.0);
                 let my = (mon_y + (mon_h - mh) / 2.0).max(mon_y + 10.0);
 
@@ -1530,9 +1967,28 @@ impl OverlayState {
                 let col = ((color.0 as f32)/255.0, (color.1 as f32)/255.0, (color.2 as f32)/255.0, *opacity);
                 d2d.draw_quadratic_curve(start.0, start.1, ctrl.0, ctrl.1, end.0, end.1, col, *thickness);
             }
-            DrawAction::Text { pos, text, color, font_size } => {
+            DrawAction::Text { pos, width, text, color, font_size, has_shadow, has_background } => {
                 let col = ((color.0 as f32)/255.0, (color.1 as f32)/255.0, (color.2 as f32)/255.0, 1.0);
-                d2d.draw_text_simple(text, pos.0, pos.1, pos.0 + 1200.0, pos.1 + font_size + 10.0, *font_size, col, true, false);
+                let allow_desktop_blur = matches!(
+                    self.toolbar.canvas_mode,
+                    CanvasMode::Transparent | CanvasMode::Blurred
+                );
+                let blur_bmp = if *has_background && allow_desktop_blur {
+                    self.get_or_create_blur_bitmap(d2d, 0.45)
+                } else {
+                    None
+                };
+                let _ = d2d.draw_text_box_content(
+                    text,
+                    *pos,
+                    *width,
+                    col,
+                    *font_size,
+                    *has_shadow,
+                    *has_background,
+                    blur_bmp.as_ref(),
+                    None,
+                );
             }
             DrawAction::Blur { start, end, intensity } => {
                 let l = start.0.min(end.0);
@@ -1718,9 +2174,7 @@ impl OverlayState {
             SnipAction::Copy => {
                 copy_bgra_to_clipboard(self.hwnd, cw, ch, &cropped_bgra);
                 self.show_toast(self.toolbar.language.toast_snip_copied());
-                self.snip_rect = None;
-                self.hovered_snip_action = None;
-                self.toolbar.active_tool = ToolMode::Freehand;
+                self.reset_after_snip();
                 hide_overlay(self);
                 true
             }
@@ -1739,9 +2193,7 @@ impl OverlayState {
                             "DrawIt",
                             self.toolbar.language.toast_ocr_copied(),
                         );
-                        self.snip_rect = None;
-                        self.hovered_snip_action = None;
-                        self.toolbar.active_tool = ToolMode::Freehand;
+                        self.reset_after_snip();
                         hide_overlay(self);
                     }
                     Ok(None) => {
@@ -1763,9 +2215,7 @@ impl OverlayState {
                 unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(anchor); }
                 if saved.is_some() {
                     self.show_toast(self.toolbar.language.toast_snip_saved_png());
-                    self.snip_rect = None;
-                    self.hovered_snip_action = None;
-                    self.toolbar.active_tool = ToolMode::Freehand;
+                    self.reset_after_snip();
                     hide_overlay(self);
                 }
                 true
@@ -1778,21 +2228,143 @@ impl OverlayState {
                 unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(anchor); }
                 if saved.is_some() {
                     self.show_toast(self.toolbar.language.toast_snip_saved_pdf());
-                    self.snip_rect = None;
-                    self.hovered_snip_action = None;
-                    self.toolbar.active_tool = ToolMode::Freehand;
+                    self.reset_after_snip();
                     hide_overlay(self);
                 }
                 true
             }
             SnipAction::Cancel => {
                 self.show_toast(self.toolbar.language.toast_snip_cancelled());
-                self.snip_rect = None;
-                self.hovered_snip_action = None;
-                self.toolbar.active_tool = ToolMode::Freehand;
+                self.reset_after_snip();
                 true
             }
         }
+    }
+
+    pub fn reset_after_snip(&mut self) {
+        self.snip_rect = None;
+        self.hovered_snip_action = None;
+        self.active_spring_tool = None;
+        self.base_tool = ToolMode::Freehand;
+        self.toolbar.active_tool = ToolMode::Freehand;
+    }
+
+    /// Restores spring-loaded tool to `base_tool` when no spring or modifier key remains held.
+    pub fn maybe_restore_spring_tool(&mut self) -> bool {
+        unsafe {
+            self.held_tool_keys
+                .retain(|(k, _, _)| is_phys_down(*k as i32));
+            if self.active_spring_tool.is_some() {
+                let ctrl_down = is_phys_down(VK_CONTROL.0 as i32) && !is_phys_down(VK_RMENU.0 as i32);
+                let shift_down = is_phys_down(VK_SHIFT.0 as i32);
+                if self.held_tool_keys.is_empty() && !ctrl_down && !shift_down {
+                    self.toolbar.active_tool = self.base_tool;
+                    self.active_spring_tool = None;
+                    self.on_tool_switched(self.base_tool);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Syncs the active color live whenever the manual hex input holds a valid 6-digit hex code.
+    pub fn sync_color_from_hex_editor(&mut self) {
+        if let Some(ed) = &self.toolbar.hex_editor {
+            if let Some(rgb) = crate::utils::parse_hex_color(&ed.buffer) {
+                self.toolbar.set_color_rgb(rgb);
+                if let Some(txt) = &mut self.text_editor {
+                    txt.color = rgb;
+                }
+            }
+        }
+    }
+
+    /// Commits/normalizes the manual hex input and syncs `text_editor` color (or shows toast if invalid).
+    pub fn finish_hex_editor_commit(&mut self) {
+        match self.toolbar.commit_hex_editor() {
+            Ok(rgb) => {
+                if let Some(txt) = &mut self.text_editor {
+                    txt.color = rgb;
+                }
+            }
+            Err(()) => {
+                if let Some(txt) = &mut self.text_editor {
+                    txt.color = self.toolbar.color;
+                }
+                self.show_toast(self.toolbar.language.toast_hex_invalid());
+            }
+        }
+    }
+
+    /// Copies the active hex color (or valid manual input) to the clipboard and triggers visual feedback.
+    pub fn copy_active_hex_to_clipboard(&mut self, close_editor: bool) {
+        let mut edited_rgb: Option<(u8, u8, u8)> = None;
+        let mut close_now = close_editor;
+        if let Some(ed) = &self.toolbar.hex_editor {
+            if let Some(rgb) = crate::utils::parse_hex_color_flexible(&ed.buffer) {
+                edited_rgb = Some(rgb);
+            } else {
+                close_now = false;
+            }
+        }
+        if let Some(rgb) = edited_rgb {
+            self.toolbar.set_color_rgb(rgb);
+            if let Some(txt) = &mut self.text_editor {
+                txt.color = rgb;
+            }
+            if close_now {
+                self.toolbar.hex_editor = None;
+            } else if let Some(ed) = &mut self.toolbar.hex_editor {
+                ed.original_color = rgb;
+            }
+        }
+
+        let hex = self.toolbar.formatted_hex();
+        copy_text_to_clipboard(self.hwnd, &hex);
+        self.toolbar.hex_copied_until =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
+        unsafe {
+            let _ = SetTimer(self.hwnd, TIMER_HEX_COPIED, 1550, None);
+        }
+        self.show_toast(&self.toolbar.language.toast_hex_copied(&hex));
+    }
+
+    /// Clears transient held keys, pending click timers, and active mouse captures on focus loss.
+    pub fn on_focus_lost(&mut self) {
+        unsafe {
+            let _ = KillTimer(self.hwnd, TIMER_DBLCLICK_TEXT);
+            let _ = KillTimer(self.hwnd, TIMER_HEX_COPIED);
+            if self.is_drawing
+                || self.is_snipping
+                || self.is_creating_text_box
+                || self.is_dragging_toolbar
+                || self.is_dragging_hue
+                || self.is_dragging_lightness
+                || self.text_drag_mode != TextDragMode::None
+            {
+                let _ = ReleaseCapture();
+            }
+        }
+        self.toolbar.cancel_hex_editor();
+        self.toolbar.hex_copied_until = None;
+        self.held_tool_keys.clear();
+        self.ctrl_used_for_shortcut = false;
+        self.pending_dblclick = None;
+        self.pre_click_snapshot = None;
+        self.is_drawing = false;
+        self.current_points.clear();
+        self.is_snipping = false;
+        self.is_creating_text_box = false;
+        self.is_dragging_toolbar = false;
+        self.is_dragging_hue = false;
+        self.is_dragging_lightness = false;
+        self.text_drag_mode = TextDragMode::None;
+        if self.active_spring_tool.take().is_some() {
+            self.toolbar.active_tool = self.base_tool;
+            self.on_tool_switched(self.base_tool);
+        }
+        self.render();
     }
 }
 
@@ -1805,6 +2377,12 @@ fn chrono_timestamp() -> String {
 }
 
 fn handle_escape_press(state: &mut OverlayState) {
+    unsafe {
+        let _ = KillTimer(state.hwnd, TIMER_DBLCLICK_TEXT);
+    }
+    state.pending_dblclick = None;
+    state.pre_click_snapshot = None;
+
     if state.rebinding_tool.is_some() {
         state.rebinding_tool = None;
         state.render();
@@ -1818,14 +2396,22 @@ fn handle_escape_press(state: &mut OverlayState) {
         state.pipette_buffer = None;
         state.show_toast(state.toolbar.language.toast_pipette_cancelled());
         state.render();
+    } else if state.toolbar.cancel_hex_editor() {
+        if let Some(ed) = &mut state.text_editor {
+            ed.color = state.toolbar.color;
+        }
+        state.render();
     } else if state.toolbar.dismiss_popup() {
+        if let Some(ed) = &mut state.text_editor {
+            ed.color = state.toolbar.color;
+        }
         state.render();
     } else if state.snip_rect.is_some() {
         state.snip_rect = None;
         state.render();
-    } else if state.text_pos.is_some() {
-        state.text_pos = None;
-        state.text_buffer.clear();
+    } else if state.text_editor.is_some() {
+        // Esc saves & closes text editing and returns to the normal drawing canvas
+        state.commit_text_if_any();
         state.render();
     } else if state.curve_phase != CurvePhase::Idle {
         state.curve_phase = CurvePhase::Idle;
@@ -1848,12 +2434,29 @@ pub unsafe extern "system" fn overlay_wndproc(
     let state = &mut *ptr;
 
     match msg {
-        WM_HOTKEY => {
-            if wparam.0 == 9998 {
-                handle_escape_press(state);
-                return LRESULT(0);
+        WM_KILLFOCUS => {
+            state.on_focus_lost();
+            LRESULT(0)
+        }
+
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) == 0 {
+                state.on_focus_lost();
             }
             LRESULT(0)
+        }
+
+        WM_SYSKEYDOWN => {
+            let key = wparam.0 as u32;
+            if key == VK_MENU.0 as u32
+                && state.active_spring_tool == Some(ToolMode::Arrow)
+                && !state.is_drawing
+            {
+                state.toolbar.active_tool = state.base_tool;
+                state.active_spring_tool = None;
+                state.render();
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
 
         WM_ERASEBKGND => LRESULT(1),
@@ -1867,8 +2470,32 @@ pub unsafe extern "system" fn overlay_wndproc(
             if wparam.0 == 9999 {
                 if std::time::Instant::now() >= state.toast_until {
                     state.toast_message = None;
-                    let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(hwnd, 9999);
+                    let _ = KillTimer(hwnd, 9999);
                     state.render();
+                }
+            } else if wparam.0 == TIMER_TEXT_CARET {
+                if state.text_editor.is_some() || state.toolbar.hex_editor.is_some() {
+                    if state.text_editor.is_some() {
+                        state.text_cursor_visible = !state.text_cursor_visible;
+                    }
+                    if state.toolbar.hex_editor.is_some() {
+                        state.toolbar.hex_caret_visible = !state.toolbar.hex_caret_visible;
+                    }
+                    state.render();
+                } else {
+                    let _ = KillTimer(hwnd, TIMER_TEXT_CARET);
+                }
+            } else if wparam.0 == TIMER_HEX_COPIED {
+                let _ = KillTimer(hwnd, TIMER_HEX_COPIED);
+                state.toolbar.hex_copied_until = None;
+                state.render();
+            } else if wparam.0 == TIMER_DBLCLICK_TEXT {
+                let _ = KillTimer(hwnd, TIMER_DBLCLICK_TEXT);
+                if let Some(pending) = state.pending_dblclick.take() {
+                    if pending.deferred_new_text && state.text_editor.is_none() {
+                        state.open_new_text_box(pending.pos, 360.0);
+                        state.render();
+                    }
                 }
             }
             LRESULT(0)
@@ -1879,7 +2506,7 @@ pub unsafe extern "system" fn overlay_wndproc(
             let step = if delta > 0 { 1.0 } else { -1.0 };
             let mult = (delta.abs() / 120).max(1) as f32;
 
-            if state.toolbar.active_tool == ToolMode::Blur {
+            if state.toolbar.active_tool == ToolMode::Blur && state.text_editor.is_none() {
                 let change = step * mult * 0.05;
                 let new_intensity = (state.blur_intensity + change).clamp(0.10, 1.00);
                 state.update_blur_intensity(new_intensity);
@@ -1888,8 +2515,11 @@ pub unsafe extern "system" fn overlay_wndproc(
             } else {
                 state.toolbar.thickness = (state.toolbar.thickness + step * mult).clamp(1.0, 32.0);
 
-                if state.toolbar.active_tool == ToolMode::Text || state.text_pos.is_some() {
+                if state.toolbar.active_tool == ToolMode::Text || state.text_editor.is_some() {
                     let font_size = state.toolbar.thickness * 3.5 + 14.0;
+                    if let Some(ed) = &mut state.text_editor {
+                        ed.font_size = font_size;
+                    }
                     state.show_toast(&state.toolbar.language.toast_stroke_font_size(state.toolbar.thickness, font_size));
                 } else {
                     state.show_toast(&state.toolbar.language.toast_stroke_size(state.toolbar.thickness));
@@ -1927,6 +2557,9 @@ pub unsafe extern "system" fn overlay_wndproc(
                 if let Some(r) = state.toolbar.get_hue_bar_rect() {
                     let frac = ((mx - r.0) / (r.2 - r.0)).clamp(0.0, 1.0);
                     state.toolbar.set_hue_fraction(frac);
+                    if let Some(ed) = &mut state.text_editor {
+                        ed.color = state.toolbar.color;
+                    }
                     state.render();
                     return LRESULT(0);
                 }
@@ -1937,6 +2570,9 @@ pub unsafe extern "system" fn overlay_wndproc(
                 if let Some(r) = state.toolbar.get_lightness_bar_rect() {
                     let frac = ((mx - r.0) / (r.2 - r.0)).clamp(0.0, 1.0);
                     state.toolbar.set_lightness_fraction(frac);
+                    if let Some(ed) = &mut state.text_editor {
+                        ed.color = state.toolbar.color;
+                    }
                     state.render();
                     return LRESULT(0);
                 }
@@ -1970,11 +2606,56 @@ pub unsafe extern "system" fn overlay_wndproc(
                 return LRESULT(0);
             }
 
+            // 1b. Active Text Box Move / Resize dragging
+            if state.text_drag_mode != TextDragMode::None {
+                let start_mx = state.text_drag_start_mouse.0;
+                let start_my = state.text_drag_start_mouse.1;
+                let start_x = state.text_drag_start_pos.0;
+                let start_y = state.text_drag_start_pos.1;
+                let start_w = state.text_drag_start_width;
+                if let Some(ed) = &mut state.text_editor {
+                    match state.text_drag_mode {
+                        TextDragMode::MovingBox => {
+                            ed.pos.0 = start_x + (mx - start_mx);
+                            ed.pos.1 = start_y + (my - start_my);
+                        }
+                        TextDragMode::ResizingRight => {
+                            ed.width = (start_w + (mx - start_mx)).clamp(120.0, 1800.0);
+                        }
+                        TextDragMode::ResizingLeft => {
+                            let new_w = (start_w - (mx - start_mx)).clamp(120.0, 1800.0);
+                            ed.pos.0 = start_x + (start_w - new_w);
+                            ed.width = new_w;
+                        }
+                        TextDragMode::None => {}
+                    }
+                    state.render();
+                }
+                return LRESULT(0);
+            }
+
+            // 1c. Drag-to-Create TextBox preview
+            if state.is_creating_text_box {
+                state.render();
+                return LRESULT(0);
+            }
+
             // 2. Toolbar & popup hover update (pure, no mutation of open popups)
             let prev_item = state.toolbar.hovered_item;
             let prev_act = state.toolbar.hovered_action;
             state.toolbar.update_hover(mx, my);
             if prev_item != state.toolbar.hovered_item || prev_act != state.toolbar.hovered_action {
+                state.render();
+            }
+
+            // 2b. Active Text Box hover zone update
+            let prev_text_zone = state.hovered_text_zone;
+            state.hovered_text_zone = if state.text_editor.is_some() && !state.toolbar.is_inside(mx, my) {
+                state.hit_text_editor_zone(mx, my)
+            } else {
+                None
+            };
+            if prev_text_zone != state.hovered_text_zone {
                 state.render();
             }
 
@@ -1999,7 +2680,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                 return LRESULT(0);
             }
 
-            let is_drawing_tool = matches!(
+            let is_drawing_tool = state.text_editor.is_none() && matches!(
                 state.toolbar.active_tool,
                 ToolMode::Freehand
                     | ToolMode::Line
@@ -2032,7 +2713,14 @@ pub unsafe extern "system" fn overlay_wndproc(
             }
 
             // Update standard mouse cursor when outside drawing canvas
-            if state.hovered_snip_action.is_some() {
+            if let Some(zone) = state.hovered_text_zone {
+                match zone {
+                    TextHoverZone::ResizeLeft | TextHoverZone::ResizeRight => SetCursor(state.h_sizewe),
+                    TextHoverZone::MoveGrip => SetCursor(state.h_sizeall),
+                    TextHoverZone::ShadowBtn | TextHoverZone::BgBtn | TextHoverZone::DoneBtn => SetCursor(state.h_hand),
+                    TextHoverZone::InsideText => SetCursor(state.h_ibeam),
+                };
+            } else if state.hovered_snip_action.is_some() {
                 SetCursor(state.h_hand);
             } else if is_over_snip {
                 SetCursor(state.h_arrow);
@@ -2070,7 +2758,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                     SetCursor(HCURSOR(ptr::null_mut()));
                     return LRESULT(1);
                 }
-                let is_drawing_tool = matches!(
+                let is_drawing_tool = state.text_editor.is_none() && matches!(
                     state.toolbar.active_tool,
                     ToolMode::Freehand
                         | ToolMode::Line
@@ -2085,7 +2773,18 @@ pub unsafe extern "system" fn overlay_wndproc(
                 let is_over_toolbar = state.toolbar.is_inside(mx, my);
                 let is_over_snip = state.is_over_snip_bar(mx, my);
 
-                if state.hovered_snip_action.is_some() {
+                if state.text_drag_mode == TextDragMode::MovingBox {
+                    SetCursor(state.h_sizeall);
+                } else if state.text_drag_mode == TextDragMode::ResizingLeft || state.text_drag_mode == TextDragMode::ResizingRight {
+                    SetCursor(state.h_sizewe);
+                } else if let Some(zone) = state.hovered_text_zone {
+                    match zone {
+                        TextHoverZone::ResizeLeft | TextHoverZone::ResizeRight => SetCursor(state.h_sizewe),
+                        TextHoverZone::MoveGrip => SetCursor(state.h_sizeall),
+                        TextHoverZone::ShadowBtn | TextHoverZone::BgBtn | TextHoverZone::DoneBtn => SetCursor(state.h_hand),
+                        TextHoverZone::InsideText => SetCursor(state.h_ibeam),
+                    };
+                } else if state.hovered_snip_action.is_some() {
                     SetCursor(state.h_hand);
                 } else if is_over_snip {
                     SetCursor(state.h_arrow);
@@ -2095,6 +2794,8 @@ pub unsafe extern "system" fn overlay_wndproc(
                     SetCursor(state.h_arrow);
                 } else if state.toolbar.hovered_item == Some(ToolbarItem::Redo) && !state.toolbar.can_redo {
                     SetCursor(state.h_arrow);
+                } else if state.toolbar.hovered_action == Some(PopupAction::EditHexInput) {
+                    SetCursor(state.h_ibeam);
                 } else if state.toolbar.hovered_action.is_some() || state.toolbar.hovered_item.is_some() {
                     SetCursor(state.h_hand);
                 } else if is_over_toolbar {
@@ -2234,6 +2935,9 @@ pub unsafe extern "system" fn overlay_wndproc(
             if state.toolbar.active_tool == ToolMode::Pipette {
                 let (r, g, b) = state.sample_color_at(mx, my);
                 state.toolbar.set_color_rgb((r, g, b));
+                if let Some(ed) = &mut state.text_editor {
+                    ed.color = state.toolbar.color;
+                }
                 let prev_tool = state.previous_tool_before_pipette;
                 state.toolbar.active_tool = prev_tool;
                 state.on_tool_switched(prev_tool);
@@ -2241,6 +2945,76 @@ pub unsafe extern "system" fn overlay_wndproc(
                 state.show_toast(&state.toolbar.language.toast_pipette_sampled(r, g, b, prev_tool.label(state.toolbar.language)));
                 state.render();
                 return LRESULT(0);
+            }
+
+            // Active Text Box UI interactions (Mini-bar, Move grip, Resize handles, Inside cursor)
+            if state.text_editor.is_some() && !state.toolbar.is_inside(mx, my) {
+                if let Some(zone) = state.hit_text_editor_zone(mx, my) {
+                    match zone {
+                        TextHoverZone::ShadowBtn => {
+                            if let Some(ed) = &mut state.text_editor {
+                                ed.has_shadow = !ed.has_shadow;
+                                state.text_default_shadow = ed.has_shadow;
+                            }
+                            state.render();
+                            return LRESULT(0);
+                        }
+                        TextHoverZone::BgBtn => {
+                            if let Some(ed) = &mut state.text_editor {
+                                ed.has_background = !ed.has_background;
+                                state.text_default_background = ed.has_background;
+                            }
+                            state.render();
+                            return LRESULT(0);
+                        }
+                        TextHoverZone::DoneBtn => {
+                            state.commit_text_if_any();
+                            state.render();
+                            return LRESULT(0);
+                        }
+                        TextHoverZone::MoveGrip => {
+                            if let Some(ed) = &state.text_editor {
+                                state.text_drag_mode = TextDragMode::MovingBox;
+                                state.text_drag_start_mouse = (mx, my);
+                                state.text_drag_start_pos = ed.pos;
+                                state.text_drag_start_width = ed.width;
+                                SetCapture(hwnd);
+                            }
+                            return LRESULT(0);
+                        }
+                        TextHoverZone::ResizeLeft => {
+                            if let Some(ed) = &state.text_editor {
+                                state.text_drag_mode = TextDragMode::ResizingLeft;
+                                state.text_drag_start_mouse = (mx, my);
+                                state.text_drag_start_pos = ed.pos;
+                                state.text_drag_start_width = ed.width;
+                                SetCapture(hwnd);
+                            }
+                            return LRESULT(0);
+                        }
+                        TextHoverZone::ResizeRight => {
+                            if let Some(ed) = &state.text_editor {
+                                state.text_drag_mode = TextDragMode::ResizingRight;
+                                state.text_drag_start_mouse = (mx, my);
+                                state.text_drag_start_pos = ed.pos;
+                                state.text_drag_start_width = ed.width;
+                                SetCapture(hwnd);
+                            }
+                            return LRESULT(0);
+                        }
+                        TextHoverZone::InsideText => {
+                            if let (Some(d2d), Some(ed)) = (&state.d2d, &mut state.text_editor) {
+                                let rel_x = mx - ed.pos.0;
+                                let rel_y = my - ed.pos.1;
+                                ed.cursor_idx = d2d.hit_test_text_box_point(&ed.text, ed.width, ed.font_size, rel_x, rel_y);
+                                ed.select_all = false;
+                                state.text_cursor_visible = true;
+                            }
+                            state.render();
+                            return LRESULT(0);
+                        }
+                    }
+                }
             }
 
             // Check snip action bar click first if snip rect is visible
@@ -2271,15 +3045,27 @@ pub unsafe extern "system" fn overlay_wndproc(
 
             // Hit-test toolbar and open popups
             let hit = state.toolbar.hit_test(mx, my);
+            if !matches!(hit, HitTestResult::Miss) {
+                let _ = KillTimer(hwnd, TIMER_DBLCLICK_TEXT);
+                state.pending_dblclick = None;
+                state.pre_click_snapshot = None;
+            }
 
             match hit {
                 HitTestResult::OutsidePopupDismissed => {
+                    if let Some(ed) = &mut state.text_editor {
+                        ed.color = state.toolbar.color;
+                    }
                     // Clicked on blank canvas outside: popup was dismissed, do not draw or drag
                     state.render();
                     return LRESULT(0);
                 }
 
                 HitTestResult::ToolbarBackground => {
+                    if state.toolbar.hex_editor.is_some() {
+                        state.finish_hex_editor_commit();
+                        state.render();
+                    }
                     return LRESULT(0);
                 }
 
@@ -2333,9 +3119,12 @@ pub unsafe extern "system" fn overlay_wndproc(
                 }
 
                 HitTestResult::Item(ToolbarItem::Undo) => {
+                    state.commit_text_if_any();
                     if !state.history.actions.is_empty() {
                         state.history.undo();
                         state.show_toast(state.toolbar.language.toast_undo());
+                        state.render();
+                    } else {
                         state.render();
                     }
                     return LRESULT(0);
@@ -2351,10 +3140,12 @@ pub unsafe extern "system" fn overlay_wndproc(
                 }
 
                 HitTestResult::Item(ToolbarItem::Clear) => {
+                    let _ = KillTimer(hwnd, TIMER_TEXT_CARET);
+                    let _ = KillTimer(hwnd, TIMER_DBLCLICK_TEXT);
                     state.history.clear();
                     state.history.reset_counter();
-                    state.text_pos = None;
-                    state.text_buffer.clear();
+                    state.text_editor = None;
+                    state.pending_dblclick = None;
                     state.snip_rect = None;
                     state.curve_phase = CurvePhase::Idle;
                     state.show_toast(state.toolbar.language.toast_clear());
@@ -2400,6 +3191,11 @@ pub unsafe extern "system" fn overlay_wndproc(
                 }
 
                 HitTestResult::Popup(act) => {
+                    if !matches!(act, PopupAction::EditHexInput | PopupAction::CopyHex)
+                        && state.toolbar.hex_editor.is_some()
+                    {
+                        state.finish_hex_editor_commit();
+                    }
                     match act {
                         PopupAction::Help => {
                             state.toolbar.dismiss_popup();
@@ -2422,11 +3218,17 @@ pub unsafe extern "system" fn overlay_wndproc(
                         }
                         PopupAction::SelectColor(rgb) => {
                             state.toolbar.set_color_rgb(rgb);
+                            if let Some(ed) = &mut state.text_editor {
+                                ed.color = state.toolbar.color;
+                            }
                             state.show_toast(state.toolbar.language.toast_color_selected());
                         }
                         PopupAction::HueBar(frac) => {
                             state.is_dragging_hue = true;
                             state.toolbar.set_hue_fraction(frac);
+                            if let Some(ed) = &mut state.text_editor {
+                                ed.color = state.toolbar.color;
+                            }
                             unsafe { SetCapture(hwnd); }
                             state.render();
                             return LRESULT(0);
@@ -2434,7 +3236,49 @@ pub unsafe extern "system" fn overlay_wndproc(
                         PopupAction::LightnessBar(frac) => {
                             state.is_dragging_lightness = true;
                             state.toolbar.set_lightness_fraction(frac);
+                            if let Some(ed) = &mut state.text_editor {
+                                ed.color = state.toolbar.color;
+                            }
                             unsafe { SetCapture(hwnd); }
+                            state.render();
+                            return LRESULT(0);
+                        }
+                        PopupAction::EditHexInput => {
+                            if state.toolbar.hex_editor.is_none() {
+                                state.toolbar.open_hex_editor();
+                                let _ = SetTimer(hwnd, TIMER_TEXT_CARET, 530, None);
+                            } else {
+                                let text_l = state
+                                    .toolbar
+                                    .layout_popup()
+                                    .and_then(|(_, acts)| {
+                                        acts.into_iter()
+                                            .find(|(a, _)| *a == PopupAction::EditHexInput)
+                                            .map(|(_, r)| r.0 + 17.0)
+                                    })
+                                    .unwrap_or(mx);
+                                if let (Some(d2d), Some(ed)) = (&state.d2d, &mut state.toolbar.hex_editor) {
+                                    ed.select_all = false;
+                                    let rel = (mx - text_l).max(0.0);
+                                    let mut best_idx = ed.buffer.len();
+                                    let mut best_dist = f32::MAX;
+                                    for i in 0..=ed.buffer.len() {
+                                        let w = d2d.measure_singleline_width(&ed.buffer[..i], 11.0, true);
+                                        let d = (rel - w).abs();
+                                        if d < best_dist {
+                                            best_dist = d;
+                                            best_idx = i;
+                                        }
+                                    }
+                                    ed.cursor_idx = best_idx;
+                                }
+                                state.toolbar.hex_caret_visible = true;
+                            }
+                            state.render();
+                            return LRESULT(0);
+                        }
+                        PopupAction::CopyHex => {
+                            state.copy_active_hex_to_clipboard(true);
                             state.render();
                             return LRESULT(0);
                         }
@@ -2458,10 +3302,16 @@ pub unsafe extern "system" fn overlay_wndproc(
                         }
                         PopupAction::SelectThickness(th) => {
                             state.toolbar.thickness = th;
+                            if let Some(ed) = &mut state.text_editor {
+                                ed.font_size = th * 3.5 + 14.0;
+                            }
                             state.show_toast(&state.toolbar.language.toast_stroke_size(th));
                         }
                         PopupAction::AdjustThickness(delta) => {
                             state.toolbar.thickness = (state.toolbar.thickness + delta).clamp(1.0, 32.0);
+                            if let Some(ed) = &mut state.text_editor {
+                                ed.font_size = state.toolbar.thickness * 3.5 + 14.0;
+                            }
                             state.show_toast(&state.toolbar.language.toast_stroke_size(state.toolbar.thickness));
                         }
                         PopupAction::SelectCanvasMode(mode) => {
@@ -2489,13 +3339,39 @@ pub unsafe extern "system" fn overlay_wndproc(
                 HitTestResult::Miss => {}
             }
 
-            // Text Tool Click
-            if state.toolbar.active_tool == ToolMode::Text {
+            // Clicking outside an active Text Box commits & closes editing
+            if state.text_editor.is_some() {
                 state.commit_text_if_any();
-                state.text_pos = Some((mx, my));
-                state.text_buffer.clear();
-                state.text_cursor_visible = true;
                 state.render();
+                return LRESULT(0);
+            }
+
+            // Check if this click completes a pending double-click on a committed Text Box
+            if let Some(pending) = state.pending_dblclick.take() {
+                let dbl_ms = crate::settings::get_settings().double_click_ms.clamp(150, 700) as u128;
+                let elapsed_ms = pending.down_time.elapsed().as_millis();
+                let dist = ((mx - pending.pos.0).powi(2) + (my - pending.pos.1).powi(2)).sqrt();
+                if elapsed_ms <= dbl_ms && dist <= 8.0 && pending.text_idx < state.history.actions.len() {
+                    let _ = KillTimer(hwnd, TIMER_DBLCLICK_TEXT);
+                    if state.history.actions.len() > pending.pre_click_action_len {
+                        state.history.actions.truncate(pending.pre_click_action_len);
+                    }
+                    state.history.next_number = pending.pre_click_next_number;
+                    if pending.created_bend_phase {
+                        state.curve_phase = CurvePhase::Idle;
+                    }
+                    state.open_existing_text_box(pending.text_idx);
+                    state.render();
+                    return LRESULT(0);
+                }
+            }
+
+            // Text Tool Click or Drag-to-Create Box
+            if state.toolbar.active_tool == ToolMode::Text {
+                state.is_creating_text_box = true;
+                state.text_create_start = (mx, my);
+                state.draw_current = (mx, my);
+                SetCapture(hwnd);
                 return LRESULT(0);
             }
 
@@ -2510,6 +3386,11 @@ pub unsafe extern "system" fn overlay_wndproc(
             }
 
             // Standard / Arrow / NumberedArrow / Curve Drag Start
+            state.pre_click_snapshot = Some((
+                state.history.actions.len(),
+                state.history.next_number,
+                (mx, my),
+            ));
             state.is_drawing = true;
             state.draw_start = (mx, my);
             state.draw_current = (mx, my);
@@ -2538,6 +3419,42 @@ pub unsafe extern "system" fn overlay_wndproc(
                 return LRESULT(0);
             }
 
+            if state.text_drag_mode != TextDragMode::None {
+                state.text_drag_mode = TextDragMode::None;
+                let _ = ReleaseCapture();
+                state.render();
+                return LRESULT(0);
+            }
+
+            if state.is_creating_text_box {
+                state.is_creating_text_box = false;
+                let _ = ReleaseCapture();
+                let dx = (mx - state.text_create_start.0).abs();
+                let dy = (my - state.text_create_start.1).abs();
+                if dx >= 14.0 || dy >= 14.0 {
+                    let x = state.text_create_start.0.min(mx);
+                    let y = state.text_create_start.1.min(my);
+                    let w = dx.clamp(120.0, 1800.0);
+                    state.open_new_text_box((x, y), w);
+                } else if let Some(text_idx) = state.hit_text_index(mx, my) {
+                    let dbl_ms = crate::settings::get_settings().double_click_ms.clamp(150, 700);
+                    state.pending_dblclick = Some(PendingDoubleClick {
+                        down_time: std::time::Instant::now(),
+                        pos: (mx, my),
+                        text_idx,
+                        pre_click_action_len: state.history.actions.len(),
+                        pre_click_next_number: state.history.next_number,
+                        created_bend_phase: false,
+                        deferred_new_text: true,
+                    });
+                    let _ = SetTimer(hwnd, TIMER_DBLCLICK_TEXT, dbl_ms, None);
+                } else {
+                    state.open_new_text_box((mx, my), 360.0);
+                }
+                state.render();
+                return LRESULT(0);
+            }
+
             if state.is_snipping {
                 state.is_snipping = false;
                 let _ = ReleaseCapture();
@@ -2559,10 +3476,14 @@ pub unsafe extern "system" fn overlay_wndproc(
                 let col = state.toolbar.color;
                 let th = state.toolbar.thickness;
                 let op = state.toolbar.opacity;
+                let mut created_bend_phase = false;
+                let dx = mx - state.draw_start.0;
+                let dy = my - state.draw_start.1;
+                let drag_dist = (dx * dx + dy * dy).sqrt();
 
                 match state.toolbar.active_tool {
                     ToolMode::Freehand => {
-                        if state.current_points.len() > 1 {
+                        if !state.current_points.is_empty() {
                             state.history.push(DrawAction::Freehand {
                                 points: state.current_points.clone(),
                                 color: col,
@@ -2572,92 +3493,118 @@ pub unsafe extern "system" fn overlay_wndproc(
                         }
                     }
                     ToolMode::Line => {
-                        state.history.push(DrawAction::Line {
-                            start: state.draw_start,
-                            end: (mx, my),
-                            color: col,
-                            thickness: th,
-                            opacity: op,
-                        });
+                        if drag_dist >= 3.0 {
+                            state.history.push(DrawAction::Line {
+                                start: state.draw_start,
+                                end: (mx, my),
+                                color: col,
+                                thickness: th,
+                                opacity: op,
+                            });
+                        }
                     }
                     ToolMode::Rectangle => {
-                        state.history.push(DrawAction::Rectangle {
-                            start: state.draw_start,
-                            end: (mx, my),
-                            color: col,
-                            thickness: th,
-                            opacity: op,
-                            fill: false,
-                        });
+                        if drag_dist >= 3.0 {
+                            state.history.push(DrawAction::Rectangle {
+                                start: state.draw_start,
+                                end: (mx, my),
+                                color: col,
+                                thickness: th,
+                                opacity: op,
+                                fill: false,
+                            });
+                        }
                     }
                     ToolMode::FilledRectangle => {
-                        state.history.push(DrawAction::Rectangle {
-                            start: state.draw_start,
-                            end: (mx, my),
-                            color: col,
-                            thickness: th,
-                            opacity: op,
-                            fill: true,
-                        });
+                        if drag_dist >= 3.0 {
+                            state.history.push(DrawAction::Rectangle {
+                                start: state.draw_start,
+                                end: (mx, my),
+                                color: col,
+                                thickness: th,
+                                opacity: op,
+                                fill: true,
+                            });
+                        }
                     }
                     ToolMode::Circle => {
-                        state.history.push(DrawAction::Circle {
-                            start: state.draw_start,
-                            end: (mx, my),
-                            color: col,
-                            thickness: th,
-                            opacity: op,
-                        });
+                        if drag_dist >= 3.0 {
+                            state.history.push(DrawAction::Circle {
+                                start: state.draw_start,
+                                end: (mx, my),
+                                color: col,
+                                thickness: th,
+                                opacity: op,
+                            });
+                        }
                     }
                     ToolMode::Arrow => {
-                        state.history.push(DrawAction::Arrow {
-                            start: state.draw_start,
-                            end: (mx, my),
-                            color: col,
-                            thickness: th,
-                            opacity: op,
-                        });
+                        if drag_dist >= 3.0 {
+                            state.history.push(DrawAction::Arrow {
+                                start: state.draw_start,
+                                end: (mx, my),
+                                color: col,
+                                thickness: th,
+                                opacity: op,
+                            });
+                        }
                     }
                     ToolMode::NumberedBadge => {
                         // NUMBERED ARROW COMMIT
-                        state.history.push(DrawAction::NumberedArrow {
-                            start: state.draw_start,
-                            end: (mx, my),
-                            number: state.history.next_number,
-                            color: col,
-                            thickness: th,
-                            opacity: op,
-                        });
+                        if drag_dist >= 3.0 {
+                            state.history.push(DrawAction::NumberedArrow {
+                                start: state.draw_start,
+                                end: (mx, my),
+                                number: state.history.next_number,
+                                color: col,
+                                thickness: th,
+                                opacity: op,
+                            });
+                        }
                     }
                     ToolMode::Curve => {
-                        let dx = mx - state.draw_start.0;
-                        let dy = my - state.draw_start.1;
-                        if (dx * dx + dy * dy).sqrt() > 5.0 {
+                        if drag_dist > 5.0 {
                             state.curve_phase = CurvePhase::Bending {
                                 start: state.draw_start,
                                 end: (mx, my),
                             };
+                            created_bend_phase = true;
                             state.show_toast(state.toolbar.language.toast_curve_bending());
                         }
                     }
                     ToolMode::Blur => {
-                        state.history.push(DrawAction::Blur {
-                            start: state.draw_start,
-                            end: (mx, my),
-                            intensity: state.blur_intensity,
-                        });
+                        if drag_dist >= 3.0 {
+                            state.history.push(DrawAction::Blur {
+                                start: state.draw_start,
+                                end: (mx, my),
+                                intensity: state.blur_intensity,
+                            });
+                        }
                     }
                     _ => {}
                 }
 
-                if state.active_spring_tool.is_some() {
-                    let ctrl_down = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-                    let shift_down = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
-                    if state.held_key_down.is_none() && !ctrl_down && !shift_down {
-                        state.toolbar.active_tool = state.base_tool;
-                        state.active_spring_tool = None;
+                // Arm pending double-click candidate if user made a stationary click over an existing text box
+                if let Some((pre_len, pre_next_num, down_pos)) = state.pre_click_snapshot.take() {
+                    let tap_dist = ((mx - down_pos.0).powi(2) + (my - down_pos.1).powi(2)).sqrt();
+                    if tap_dist <= 6.0 {
+                        if let Some(text_idx) = state.hit_text_index(mx, my) {
+                            let dbl_ms = crate::settings::get_settings().double_click_ms.clamp(150, 700);
+                            state.pending_dblclick = Some(PendingDoubleClick {
+                                down_time: std::time::Instant::now(),
+                                pos: (mx, my),
+                                text_idx,
+                                pre_click_action_len: pre_len,
+                                pre_click_next_number: pre_next_num,
+                                created_bend_phase,
+                                deferred_new_text: false,
+                            });
+                            let _ = SetTimer(hwnd, TIMER_DBLCLICK_TEXT, dbl_ms, None);
+                        }
                     }
                 }
+
+                state.maybe_restore_spring_tool();
 
                 state.render();
             }
@@ -2671,6 +3618,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                 state.is_drawing = false;
                 state.current_points.clear();
                 let _ = ReleaseCapture();
+                state.maybe_restore_spring_tool();
                 state.render();
                 return LRESULT(0);
             }
@@ -2679,17 +3627,102 @@ pub unsafe extern "system" fn overlay_wndproc(
         }
 
         WM_CHAR => {
-            if state.text_pos.is_some() {
+            if state.toolbar.hex_editor.is_some() {
+                let ctrl_down = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
                 let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
-                if ch == '\r' {
-                    state.commit_text_if_any();
+                if ch == '\x1b' || ch == '\r' || ch == '\n' {
+                    return LRESULT(0);
+                }
+                if ch == '\x08' {
+                    if let Some(ed) = &mut state.toolbar.hex_editor {
+                        if ed.select_all {
+                            ed.buffer.clear();
+                            ed.cursor_idx = 0;
+                            ed.select_all = false;
+                        } else if ed.cursor_idx > 0 && ed.cursor_idx <= ed.buffer.len() {
+                            ed.cursor_idx -= 1;
+                            ed.buffer.remove(ed.cursor_idx);
+                        }
+                        state.toolbar.hex_caret_visible = true;
+                    }
+                    state.sync_color_from_hex_editor();
+                    state.render();
+                    return LRESULT(0);
+                }
+                if !ctrl_down && (ch == '#' || ch.is_ascii_hexdigit()) {
+                    let ins = ch.to_ascii_uppercase();
+                    if let Some(ed) = &mut state.toolbar.hex_editor {
+                        if ed.select_all {
+                            ed.buffer.clear();
+                            ed.cursor_idx = 0;
+                            ed.select_all = false;
+                        }
+                        if ins == '#' {
+                            if !ed.buffer.starts_with('#') && ed.cursor_idx == 0 && ed.buffer.len() < 7 {
+                                ed.buffer.insert(0, '#');
+                                ed.cursor_idx = 1;
+                            }
+                        } else {
+                            let max_len = if ed.buffer.starts_with('#') { 7 } else { 6 };
+                            if ed.buffer.len() < max_len {
+                                ed.buffer.insert(ed.cursor_idx, ins);
+                                ed.cursor_idx += 1;
+                            }
+                        }
+                        state.toolbar.hex_caret_visible = true;
+                    }
+                    state.sync_color_from_hex_editor();
+                    state.render();
+                }
+                return LRESULT(0);
+            }
+
+            if state.text_editor.is_some() {
+                let ctrl_down = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
+                if ch == '\x1b' {
+                    // Esc handled via WM_KEYDOWN / WM_HOTKEY
+                    return LRESULT(0);
+                }
+                if ch == '\r' || (ch == '\n' && !ctrl_down) {
+                    if let Some(ed) = &mut state.text_editor {
+                        if ed.select_all {
+                            ed.text.clear();
+                            ed.cursor_idx = 0;
+                            ed.select_all = false;
+                        }
+                        ed.text.insert(ed.cursor_idx, '\n');
+                        ed.cursor_idx += 1;
+                        state.text_cursor_visible = true;
+                    }
                 } else if ch == '\x08' {
-                    state.text_buffer.pop();
-                } else if ch == '\x1b' {
-                    state.text_pos = None;
-                    state.text_buffer.clear();
-                } else if !ch.is_control() {
-                    state.text_buffer.push(ch);
+                    if let Some(ed) = &mut state.text_editor {
+                        if ed.select_all {
+                            ed.text.clear();
+                            ed.cursor_idx = 0;
+                            ed.select_all = false;
+                        } else if ed.cursor_idx > 0 {
+                            let prev = ed.text[..ed.cursor_idx]
+                                .char_indices()
+                                .last()
+                                .map(|(idx, _)| idx)
+                                .unwrap_or(0);
+                            ed.text.remove(prev);
+                            ed.cursor_idx = prev;
+                        }
+                        state.text_cursor_visible = true;
+                    }
+                } else if !ctrl_down && !ch.is_control() {
+                    if let Some(ed) = &mut state.text_editor {
+                        if ed.select_all {
+                            ed.text.clear();
+                            ed.cursor_idx = 0;
+                            ed.select_all = false;
+                        }
+                        ed.text.insert(ed.cursor_idx, ch);
+                        ed.cursor_idx += ch.len_utf8();
+                        state.text_cursor_visible = true;
+                    }
                 }
                 state.render();
                 return LRESULT(0);
@@ -2751,16 +3784,275 @@ pub unsafe extern "system" fn overlay_wndproc(
                 return LRESULT(0);
             }
 
-            // If user is currently typing in text box, don't intercept typing letters
-            if state.text_pos.is_some() {
+            // If user is currently editing the ColorPicker hex input, handle navigation, Copy/Paste/All, Enter/Tab
+            if state.toolbar.hex_editor.is_some() {
+                if key == VK_RETURN.0 as u32 || key == VK_TAB.0 as u32 {
+                    state.finish_hex_editor_commit();
+                    state.render();
+                    return LRESULT(0);
+                }
+                if ctrl_down && key == 'A' as u32 {
+                    if let Some(ed) = &mut state.toolbar.hex_editor {
+                        ed.select_all = !ed.buffer.is_empty();
+                        ed.cursor_idx = ed.buffer.len();
+                        state.toolbar.hex_caret_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if ctrl_down && key == 'C' as u32 {
+                    state.copy_active_hex_to_clipboard(false);
+                    state.render();
+                    return LRESULT(0);
+                }
+                if ctrl_down && key == 'V' as u32 {
+                    if let Some(pasted) = read_text_from_clipboard(hwnd) {
+                        if let Some((r, g, b)) = crate::utils::parse_hex_color_flexible(&pasted) {
+                            let normalized = format!("#{:02X}{:02X}{:02X}", r, g, b);
+                            if let Some(ed) = &mut state.toolbar.hex_editor {
+                                ed.cursor_idx = normalized.len();
+                                ed.buffer = normalized;
+                                ed.select_all = false;
+                                state.toolbar.hex_caret_visible = true;
+                            }
+                        } else if let Some(ed) = &mut state.toolbar.hex_editor {
+                            if ed.select_all {
+                                ed.buffer.clear();
+                                ed.cursor_idx = 0;
+                                ed.select_all = false;
+                            }
+                            for c in pasted.trim().chars() {
+                                let uc = c.to_ascii_uppercase();
+                                if uc == '#' && !ed.buffer.starts_with('#') && ed.cursor_idx == 0 && ed.buffer.len() < 7 {
+                                    ed.buffer.insert(0, '#');
+                                    ed.cursor_idx = 1;
+                                } else if uc.is_ascii_hexdigit() {
+                                    let max_len = if ed.buffer.starts_with('#') { 7 } else { 6 };
+                                    if ed.buffer.len() < max_len {
+                                        ed.buffer.insert(ed.cursor_idx, uc);
+                                        ed.cursor_idx += 1;
+                                    }
+                                }
+                            }
+                            state.toolbar.hex_caret_visible = true;
+                        }
+                        state.sync_color_from_hex_editor();
+                        state.render();
+                    }
+                    return LRESULT(0);
+                }
+                if key == VK_LEFT.0 as u32 {
+                    if let Some(ed) = &mut state.toolbar.hex_editor {
+                        ed.select_all = false;
+                        if ed.cursor_idx > 0 {
+                            ed.cursor_idx -= 1;
+                        }
+                        state.toolbar.hex_caret_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if key == VK_RIGHT.0 as u32 {
+                    if let Some(ed) = &mut state.toolbar.hex_editor {
+                        ed.select_all = false;
+                        if ed.cursor_idx < ed.buffer.len() {
+                            ed.cursor_idx += 1;
+                        }
+                        state.toolbar.hex_caret_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if key == VK_HOME.0 as u32 {
+                    if let Some(ed) = &mut state.toolbar.hex_editor {
+                        ed.select_all = false;
+                        ed.cursor_idx = 0;
+                        state.toolbar.hex_caret_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if key == VK_END.0 as u32 {
+                    if let Some(ed) = &mut state.toolbar.hex_editor {
+                        ed.select_all = false;
+                        ed.cursor_idx = ed.buffer.len();
+                        state.toolbar.hex_caret_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if key == VK_DELETE.0 as u32 {
+                    if let Some(ed) = &mut state.toolbar.hex_editor {
+                        if ed.select_all {
+                            ed.buffer.clear();
+                            ed.cursor_idx = 0;
+                            ed.select_all = false;
+                        } else if ed.cursor_idx < ed.buffer.len() {
+                            ed.buffer.remove(ed.cursor_idx);
+                        }
+                        state.toolbar.hex_caret_visible = true;
+                    }
+                    state.sync_color_from_hex_editor();
+                    state.render();
+                    return LRESULT(0);
+                }
+                return LRESULT(0);
+            }
+
+            // If user is currently editing a text box, handle navigation, Ctrl+Enter, Ctrl+V, Ctrl+A, Delete
+            if state.text_editor.is_some() {
+                if ctrl_down && key == VK_RETURN.0 as u32 {
+                    state.commit_text_if_any();
+                    state.render();
+                    return LRESULT(0);
+                }
+                if ctrl_down && key == 'A' as u32 {
+                    if let Some(ed) = &mut state.text_editor {
+                        ed.select_all = !ed.text.is_empty();
+                        ed.cursor_idx = ed.text.len();
+                        state.text_cursor_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if ctrl_down && key == 'C' as u32 {
+                    if let Some(ed) = &state.text_editor {
+                        if !ed.text.is_empty() {
+                            copy_text_to_clipboard(hwnd, &ed.text);
+                        }
+                    }
+                    return LRESULT(0);
+                }
+                if ctrl_down && key == 'V' as u32 {
+                    if let Some(pasted) = read_text_from_clipboard(hwnd) {
+                        if let Some(ed) = &mut state.text_editor {
+                            if ed.select_all {
+                                ed.text.clear();
+                                ed.cursor_idx = 0;
+                                ed.select_all = false;
+                            }
+                            ed.text.insert_str(ed.cursor_idx, &pasted);
+                            ed.cursor_idx += pasted.len();
+                            state.text_cursor_visible = true;
+                        }
+                        state.render();
+                    }
+                    return LRESULT(0);
+                }
+                if key == VK_LEFT.0 as u32 {
+                    if let Some(ed) = &mut state.text_editor {
+                        ed.select_all = false;
+                        if ed.cursor_idx > 0 {
+                            ed.cursor_idx = ed.text[..ed.cursor_idx]
+                                .char_indices()
+                                .last()
+                                .map(|(idx, _)| idx)
+                                .unwrap_or(0);
+                        }
+                        state.text_cursor_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if key == VK_RIGHT.0 as u32 {
+                    if let Some(ed) = &mut state.text_editor {
+                        ed.select_all = false;
+                        if ed.cursor_idx < ed.text.len() {
+                            if let Some(ch) = ed.text[ed.cursor_idx..].chars().next() {
+                                ed.cursor_idx += ch.len_utf8();
+                            }
+                        }
+                        state.text_cursor_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if key == VK_UP.0 as u32 {
+                    if let (Some(d2d), Some(ed)) = (&state.d2d, &mut state.text_editor) {
+                        ed.select_all = false;
+                        ed.cursor_idx = d2d.move_caret_vertical_in_text_box(
+                            &ed.text,
+                            ed.width,
+                            ed.font_size,
+                            ed.cursor_idx,
+                            -1,
+                        );
+                        state.text_cursor_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if key == VK_DOWN.0 as u32 {
+                    if let (Some(d2d), Some(ed)) = (&state.d2d, &mut state.text_editor) {
+                        ed.select_all = false;
+                        ed.cursor_idx = d2d.move_caret_vertical_in_text_box(
+                            &ed.text,
+                            ed.width,
+                            ed.font_size,
+                            ed.cursor_idx,
+                            1,
+                        );
+                        state.text_cursor_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if key == VK_HOME.0 as u32 {
+                    if let Some(ed) = &mut state.text_editor {
+                        ed.select_all = false;
+                        if ctrl_down {
+                            ed.cursor_idx = 0;
+                        } else {
+                            ed.cursor_idx = ed.text[..ed.cursor_idx]
+                                .rfind('\n')
+                                .map(|p| p + 1)
+                                .unwrap_or(0);
+                        }
+                        state.text_cursor_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if key == VK_END.0 as u32 {
+                    if let Some(ed) = &mut state.text_editor {
+                        ed.select_all = false;
+                        if ctrl_down {
+                            ed.cursor_idx = ed.text.len();
+                        } else {
+                            ed.cursor_idx = ed.text[ed.cursor_idx..]
+                                .find('\n')
+                                .map(|p| ed.cursor_idx + p)
+                                .unwrap_or(ed.text.len());
+                        }
+                        state.text_cursor_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
+                if key == VK_DELETE.0 as u32 {
+                    if let Some(ed) = &mut state.text_editor {
+                        if ed.select_all {
+                            ed.text.clear();
+                            ed.cursor_idx = 0;
+                            ed.select_all = false;
+                        } else if ed.cursor_idx < ed.text.len() {
+                            ed.text.remove(ed.cursor_idx);
+                        }
+                        state.text_cursor_visible = true;
+                    }
+                    state.render();
+                    return LRESULT(0);
+                }
                 return LRESULT(0);
             }
 
             if key == VK_DELETE.0 as u32 {
+                let _ = KillTimer(hwnd, TIMER_TEXT_CARET);
+                let _ = KillTimer(hwnd, TIMER_DBLCLICK_TEXT);
                 state.history.clear();
                 state.history.reset_counter();
-                state.text_pos = None;
-                state.text_buffer.clear();
+                state.text_editor = None;
+                state.pending_dblclick = None;
                 state.snip_rect = None;
                 state.curve_phase = CurvePhase::Idle;
                 state.show_toast(state.toolbar.language.toast_clear());
@@ -2817,9 +4109,7 @@ pub unsafe extern "system" fn overlay_wndproc(
                         );
                         if copy_bgra_to_clipboard(hwnd, cw, ch, &cropped) {
                             state.show_toast(state.toolbar.language.toast_snip_copied());
-                            state.snip_rect = None;
-                            state.hovered_snip_action = None;
-                            state.toolbar.active_tool = ToolMode::Freehand;
+                            state.reset_after_snip();
                             hide_overlay(state);
                         }
                     } else {
@@ -2842,11 +4132,24 @@ pub unsafe extern "system" fn overlay_wndproc(
                 }
             }
 
+            // AltGr sends Ctrl + Alt (VK_RMENU); cancel any spring Arrow triggered by the leading Ctrl event
+            if key == VK_MENU.0 as u32 {
+                if state.active_spring_tool == Some(ToolMode::Arrow) && !state.is_drawing {
+                    state.toolbar.active_tool = state.base_tool;
+                    state.active_spring_tool = None;
+                    state.render();
+                }
+                return LRESULT(0);
+            }
+
             // Spring-Loaded Modifier Keys:
             // Shift = Line
-            // Ctrl = Arrow
+            // Ctrl = Arrow (ignore AltGr's synthetic Ctrl+RMENU)
             // Ctrl + Shift = Numbered Badge
             if key == VK_CONTROL.0 as u32 {
+                if alt_down || is_phys_down(VK_RMENU.0 as i32) {
+                    return LRESULT(0);
+                }
                 if !is_repeat {
                     state.ctrl_used_for_shortcut = false;
                     let target = if shift_down {
@@ -2865,7 +4168,7 @@ pub unsafe extern "system" fn overlay_wndproc(
 
             if key == VK_SHIFT.0 as u32 {
                 if !is_repeat {
-                    let target = if ctrl_down {
+                    let target = if ctrl_down && !alt_down && !is_phys_down(VK_RMENU.0 as i32) {
                         ToolMode::NumberedBadge
                     } else {
                         ToolMode::Line
@@ -2902,7 +4205,9 @@ pub unsafe extern "system" fn overlay_wndproc(
                         }
 
                         if !is_repeat {
-                            state.held_key_down = Some((key, std::time::Instant::now()));
+                            if state.held_tool_keys.iter().all(|(k, _, _)| *k != key) {
+                                state.held_tool_keys.push((key, tool, std::time::Instant::now()));
+                            }
                             state.active_spring_tool = Some(tool);
                             state.toolbar.active_tool = tool;
                             state.on_tool_switched(tool);
@@ -2919,43 +4224,47 @@ pub unsafe extern "system" fn overlay_wndproc(
         WM_KEYUP => {
             let key = wparam.0 as u32;
 
-            if state.text_pos.is_some() {
+            // Prune dead physical keys, but keep `key` intact below if editing isn't active so we can process its tap/hold duration
+            state.held_tool_keys.retain(|(k, _, _)| *k == key || is_phys_down(*k as i32));
+
+            if state.toolbar.hex_editor.is_some() || state.text_editor.is_some() {
+                state.held_tool_keys.retain(|(k, _, _)| *k != key);
                 return LRESULT(0);
             }
 
             // Check hybrid tool keys release
-            if let Some((held_k, press_time)) = state.held_key_down {
-                if held_k == key {
-                    state.held_key_down = None;
-                    let duration = press_time.elapsed();
-                    let ch = (key as u8) as char;
-                    let s = crate::settings::get_settings();
-                    if let Some(tool) = s.keybindings.get_tool(ch) {
-                        if duration.as_millis() < 280 && !state.is_drawing {
-                            // Quick TAP: Permanently switch tool!
-                            state.base_tool = tool;
-                            state.toolbar.active_tool = tool;
-                            state.active_spring_tool = None;
-                            state.on_tool_switched(tool);
-                            state.show_toast(tool.label(state.toolbar.language));
-                            state.render();
-                        } else {
-                            // HOLD: Spring-loaded release
-                            if !state.is_drawing {
-                                state.toolbar.active_tool = state.base_tool;
-                                state.active_spring_tool = None;
-                                state.on_tool_switched(state.base_tool);
-                                state.render();
-                            }
-                        }
+            if let Some(idx) = state.held_tool_keys.iter().position(|(k, _, _)| *k == key) {
+                let (_, tool, press_time) = state.held_tool_keys.remove(idx);
+                let duration = press_time.elapsed();
+
+                if let Some(&(_, next_tool, _)) = state.held_tool_keys.last() {
+                    if !state.is_drawing {
+                        state.active_spring_tool = Some(next_tool);
+                        state.toolbar.active_tool = next_tool;
+                        state.on_tool_switched(next_tool);
+                        state.render();
                     }
-                    return LRESULT(0);
+                } else if duration.as_millis() < 280 && !state.is_drawing {
+                    // Quick TAP: Permanently switch tool!
+                    state.base_tool = tool;
+                    state.toolbar.active_tool = tool;
+                    state.active_spring_tool = None;
+                    state.on_tool_switched(tool);
+                    state.show_toast(tool.label(state.toolbar.language));
+                    state.render();
+                } else if !state.is_drawing {
+                    // HOLD: Spring-loaded release
+                    state.toolbar.active_tool = state.base_tool;
+                    state.active_spring_tool = None;
+                    state.on_tool_switched(state.base_tool);
+                    state.render();
                 }
+                return LRESULT(0);
             }
 
-            // Check modifier keys release
-            let ctrl_down = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-            let shift_down = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+            // Check modifier keys release using live physical state
+            let ctrl_down = is_phys_down(VK_CONTROL.0 as i32) && !is_phys_down(VK_RMENU.0 as i32);
+            let shift_down = is_phys_down(VK_SHIFT.0 as i32);
 
             if key == VK_CONTROL.0 as u32 || key == VK_SHIFT.0 as u32 {
                 if !ctrl_down && !shift_down {
@@ -3106,11 +4415,16 @@ pub fn show_overlay(hwnd: HWND) {
             }
 
             // Fresh canvas on open: clear all drawings and reset numbering to 1
+            let _ = KillTimer(hwnd, TIMER_TEXT_CARET);
+            let _ = KillTimer(hwnd, TIMER_DBLCLICK_TEXT);
             state.history.clear();
             state.history.reset_counter();
             state.curve_phase = CurvePhase::Idle;
-            state.text_pos = None;
-            state.text_buffer.clear();
+            state.text_editor = None;
+            state.text_drag_mode = TextDragMode::None;
+            state.is_creating_text_box = false;
+            state.pending_dblclick = None;
+            state.pre_click_snapshot = None;
             state.snip_rect = None;
             state.toast_message = None;
 
@@ -3142,8 +4456,12 @@ pub fn show_overlay(hwnd: HWND) {
             state.active_modal = ActiveModal::None;
             state.hovered_modal_btn = None;
             state.active_spring_tool = None;
-            state.held_key_down = None;
+            state.held_tool_keys.clear();
             state.ctrl_used_for_shortcut = false;
+            if matches!(state.base_tool, ToolMode::Snip | ToolMode::Pipette) {
+                state.base_tool = ToolMode::Freehand;
+            }
+            state.toolbar.active_tool = state.base_tool;
             if state.toolbar.active_tool == ToolMode::Blur {
                 state.on_tool_switched(ToolMode::Blur);
             }
@@ -3151,7 +4469,6 @@ pub fn show_overlay(hwnd: HWND) {
             let lang = crate::settings::get_settings().language;
             state.toolbar.language = lang;
 
-            #[cfg(not(feature = "store"))]
             if let Some(update) = crate::updater::get_available_update() {
                 state.show_toast(&lang.toast_update_available(&update.tag));
             }
@@ -3161,12 +4478,6 @@ pub fn show_overlay(hwnd: HWND) {
             let _ = SetForegroundWindow(hwnd);
             let _ = SetActiveWindow(hwnd);
             let _ = SetFocus(hwnd);
-            let _ = RegisterHotKey(
-                hwnd,
-                9998,
-                HOT_KEY_MODIFIERS(0),
-                VK_ESCAPE.0 as u32,
-            );
             let _ = UpdateWindow(hwnd);
             state.render();
         }
@@ -3181,19 +4492,26 @@ pub fn hide_overlay(state: &mut OverlayState) {
     crate::settings::save_settings(&curr_settings);
 
     unsafe {
-        let _ = UnregisterHotKey(state.hwnd, 9998);
+        let _ = KillTimer(state.hwnd, TIMER_TEXT_CARET);
+        let _ = KillTimer(state.hwnd, TIMER_DBLCLICK_TEXT);
+        let _ = KillTimer(state.hwnd, TIMER_HEX_COPIED);
         state.active_modal = ActiveModal::None;
         state.hovered_modal_btn = None;
         state.active_spring_tool = None;
-        state.held_key_down = None;
+        state.held_tool_keys.clear();
         state.ctrl_used_for_shortcut = false;
+        state.toolbar.hex_editor = None;
+        state.toolbar.hex_copied_until = None;
         state.toolbar.dismiss_popup();
         state.commit_text_if_any();
         state.history.clear();
         state.history.reset_counter();
         state.curve_phase = CurvePhase::Idle;
-        state.text_pos = None;
-        state.text_buffer.clear();
+        state.text_editor = None;
+        state.text_drag_mode = TextDragMode::None;
+        state.is_creating_text_box = false;
+        state.pending_dblclick = None;
+        state.pre_click_snapshot = None;
         state.snip_rect = None;
         state.toast_message = None;
         state.pipette_buffer = None;

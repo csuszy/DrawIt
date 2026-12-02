@@ -1,9 +1,9 @@
-# DrawIt – Fast & Portable Screen Annotation Tool
+﻿# DrawIt – Fast & Portable Screen Annotation Tool
 
 <p align="center">
   <img src="img/DrawIt_logo.svg" width="130" height="130" alt="DrawIt Logo" />
   <br>
-  <strong>DrawIt v0.3.0</strong>
+  <strong>DrawIt v0.5.0</strong>
   <br>
   <em>Lightning-fast, portable screen annotator, presenter, and snipping tool for Windows 10 & 11</em>
   <br><br>
@@ -19,10 +19,10 @@
 Built in 100% native **Rust** with direct **Direct2D** and **DirectWrite** GPU acceleration:
 * **Zero External Dependencies**: Does not require .NET Framework, Visual C++ Redistributable packages, or any external runtimes.
 * **100% Portable**: No installation required, zero Windows Registry clutter, runs directly from a USB drive or any local folder.
-* **Built-in Auto-Updater**: Directly queries GitHub Releases in the background via native WinHttp. When a new version is available, updates itself in-place with a single click.
+* **Built-in Auto-Updater**: The portable edition queries GitHub Releases directly in the background and updates itself in-place with one click; the Microsoft Store edition detects and installs Store updates automatically via native `StoreContext`.
 * **Instant Right-Click Dismiss & Exit**: Any open popup, eyedropper, active drawing stroke, or the canvas itself can be dismissed instantly with a right click.
 * **No Administrator Rights Needed**: Launches immediately with standard user privileges (`asInvoker`).
-* **Minimal Footprint**: Binary size is only **~850 KB**, memory footprint is tiny (~15–25 MB), and reacts with microsecond latency.
+* **Minimal Footprint**: Binary size is only **~965 KB**, memory footprint is tiny (~15–25 MB), and reacts with microsecond latency.
 
 ---
 
@@ -37,24 +37,26 @@ Built in 100% native **Rust** with direct **Direct2D** and **DirectWrite** GPU a
 
 ---
 
-### 2. Color Palette, Spectrum & Eyedropper
+### 2. Color Palette, Spectrum, Editable HEX & Eyedropper
 ![Color Palette and Picker](img/drawit-colors.png)
 
 * **18 Built-in Preset Colors**: Quick selection of standard and designer pastel shades.
-* **Custom Hue & Lightness Mixer**: Fine-tune any custom color with live HEX code preview.
+* **Custom Hue & Lightness Mixer**: Fine-tune any custom color with live swatch preview.
+* **Editable & Copyable `#HEX` Input**: Click the `#RRGGBB` box to manually type or paste (`Ctrl + V`) any hex color (`#RGB` shorthand supported too) with live preview, and use the adjacent one-click **Copy** button (or `Ctrl + C`) to copy it to your clipboard anytime.
 * **Screen Eyedropper**: Sample any pixel from your screen with a 7× zoom loupe and crosshair.
-* **Opacity & Stroke Width**: 25%, 50%, 75%, 100% opacity presets and 2px–12px quick thickness buttons, along with `−` / `+` fine adjustment or scroll wheel control.
+* **Opacity, Stroke Width & Blur Strength**: 25%, 50%, 75%, 100% opacity presets, 2px–12px quick thickness buttons with `−` / `+` fine adjustment, plus scroll-wheel control for stroke size or Blur intensity (`10–100%`).
 
 ---
 
-### 3. Screen Snipping & Cropping
+### 3. Multi-Line Text Box & Screen Snipping (OCR)
 ![Screen Snipping](img/drawit-crop.png)
 
-* **Flexible Region Selection**: Snip any rectangular portion of the display.
+* **Multi-Line Resizable Text Box (`T`)**: Click or drag to create (`Enter`: new line with automatic word-wrap), resize width via left/right handles, reposition via top grip, toggle **Shadow** and **Blurred Frosted Backdrop**, and **double-click from any tool** to re-edit later.
+* **Flexible Region Selection (`S`)**: Snip any rectangular portion of the display.
 * **Instant Action Bar**:
-  * **Save PNG**: Export lossless image file.
-  * **Save PDF**: Generate a single-page vector-fitted PDF document.
-  * **Copy to Clipboard**: Instant clipboard copy for direct pasting into Slack, Teams, Word, or web browsers (`Ctrl + V`).
+  * **Copy (`Ctrl + C`)**: Instant clipboard copy for direct pasting into Slack, Teams, Word, or browsers (`Ctrl + V`).
+  * **Copy Text (OCR)**: Extracts text inside the selection via native `Windows.Media.Ocr` directly to your clipboard.
+  * **Save PNG & PDF**: Export lossless images or single-page vector-fitted PDF documents.
 
 ---
 
@@ -99,17 +101,19 @@ DrawIt features professional spring-loaded ("hold-to-switch") tool switching: ho
 | **`C`** | **Circle** | Circle / ellipse outline |
 | **`N`** | **Numbered Badge** | Step-by-step numbered marker |
 | **`V`** | **Curved Line** | 3-point curved arc |
-| **`T`** | **Text** | Direct on-screen typography |
-| **`X`** | **Blur** | Instantly blur sensitive areas |
-| **`S`** | **Snip** | Rectangular snip and export |
-| **`I`** | **Picker / Eyedropper** | Sample any pixel color from screen |
+| **`T`** | **Text Box** | Multi-line wrapped text box with Shadow & Blurred backdrop |
+| **`X`** | **Blur** | Real-time Gaussian blur (scroll wheel adjusts intensity `10–100%`) |
+| **`S`** | **Snip** | Rectangular snip with Copy, Copy Text (OCR), PNG & PDF export |
+| **`I`** | **Picker / Eyedropper** | Sample any pixel color from screen with 7× loupe |
 
 ### General & Global Shortcuts
 | Shortcut | Action |
 | :--- | :--- |
-| **`Ctrl + 2`** *(or `F8`, `Ctrl + Alt + D`, `Win + Alt + D`)* | Toggle drawing overlay from anywhere in Windows (customizable) |
-| **`Ctrl + Mouse Wheel`** *(or wheel)* | Smooth stroke thickness & text size adjustment (1–32 px) |
-| **`Esc`** *(or Right Click)* | Close overlay / Dismiss popups / Cancel snip or eyedropper |
+| **`Ctrl + 2`** *(or `F8`, `Ctrl + Alt + D`, `Win + Alt + D`)* | Toggle drawing overlay from anywhere in Windows (applies live on Save) |
+| **`Mouse Wheel`** *(or `Ctrl + Wheel`)* | Adjust stroke thickness / font size (1–32 px), or Blur intensity (`10–100%`) |
+| **`Double-Click Text Box`** | Re-open any existing text box for editing from any active tool |
+| **`Esc`** *(or Right Click)* | Save & close text editor / Cancel HEX edit / Dismiss popups / Close overlay |
+| **`Ctrl + Enter`** *(in text box)* | Save & exit multi-line text box (`Enter`: new line) |
 | **`Ctrl + Z`** | Undo |
 | **`Ctrl + Y`** | Redo |
 | **`Delete`** | Clear all drawings and reset badge counter to #1 |
@@ -124,9 +128,10 @@ DrawIt features professional spring-loaded ("hold-to-switch") tool switching: ho
 Open the **Settings** dialog from the toolbar logo menu or tray icon:
 * **General Tab**:
   * **Language**: Dynamically switch between English and Magyar.
-  * **Global Activation Hotkey**: Choose from `Ctrl+2`, `F8`, `Ctrl+Alt+D`, or `Win+Alt+D`.
+  * **Global Activation Hotkey**: Choose `Ctrl+2`, `F8`, `Ctrl+Alt+D`, or `Win+Alt+D` (updates live immediately upon Save).
+  * **Double-Click Speed (150–700 ms slider)**: Tune double-click detection for re-editing text boxes from any tool without interfering with single clicks.
   * **Start with Windows (Autostart)**: Optional silent tray startup on user login.
-  * **Automatic Update Checks**: Toggle startup GitHub release checking.
+  * **Automatic Update Checks**: Toggle GitHub release checks (portable) or native Microsoft Store background updates (`StoreContext`).
 * **Keybindings Tab (Fully Customizable Shortcuts)**:
   * Customize shortcuts for all 12 drawing tools with a single click and pressing your desired key (`A`–`Z` or `0`–`9`).
   * Smart key swap: assigning an existing key automatically swaps with the previous tool to prevent conflicts.
@@ -139,9 +144,9 @@ Open the **Settings** dialog from the toolbar logo menu or tray icon:
 
 DrawIt is available in multiple formats on [**GitHub Releases**](https://github.com/csuszy/DrawIt/releases/latest):
 
-* **Portable Version (Recommended)**: `DrawIt.exe` or `Standalone_Files.zip` – zero installation, runs anywhere (including USB drives).
-* **Microsoft Store / MSIX Package**: `DrawIt.msix` – modern Windows application package for Microsoft Store or direct sideloading.
-* **Windows Installer**: `DrawIt-Setup.exe` – classic setup wizard with Start Menu integration (per-user install, no admin privileges required).
+* **Portable Version (Recommended)**: `DrawIt.exe` – zero installation, runs anywhere (including USB drives) with built-in auto-updater.
+* **Microsoft Store / MSIX Package**: [Get it from Microsoft Store](ms-windows-store://pdp/?productid=9NHQC57FT5LQ) or install the standalone `DrawIt.msix` package.
+* **Microsoft Store Installer**: `DrawIt - Draw on Screen Installer.exe` – official Microsoft Store installer.
 
 ### Getting Started
 1. Download your preferred package from [**GitHub Releases**](https://github.com/csuszy/DrawIt/releases/latest).
@@ -167,7 +172,7 @@ cd DrawIt
 # Debug build
 cargo build
 
-# Optimized release build (~850 KB)
+# Optimized release build (~965 KB)
 cargo build --release
 ```
 

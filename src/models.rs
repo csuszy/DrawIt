@@ -333,9 +333,12 @@ pub enum DrawAction {
     },
     Text {
         pos: (f32, f32),
+        width: f32,
         text: String,
         color: (u8, u8, u8),
         font_size: f32,
+        has_shadow: bool,
+        has_background: bool,
     },
     Blur {
         start: (f32, f32),

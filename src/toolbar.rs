@@ -30,6 +30,8 @@ pub enum PopupAction {
     Eyedropper,
     HueBar(f32),
     LightnessBar(f32),
+    EditHexInput,
+    CopyHex,
     SelectOpacity(f32),
     SelectThickness(f32),
     AdjustThickness(f32),
@@ -50,6 +52,14 @@ pub enum OpenPopup {
     SaveDisplay,
 }
 
+#[derive(Clone, Debug)]
+pub struct HexEditorState {
+    pub buffer: String,
+    pub cursor_idx: usize,
+    pub select_all: bool,
+    pub original_color: (u8, u8, u8),
+}
+
 pub struct Toolbar {
     pub x: f32,
     pub y: f32,
@@ -63,6 +73,9 @@ pub struct Toolbar {
     pub custom_hue: f32,
     pub custom_sat: f32,
     pub custom_val: f32,
+    pub hex_editor: Option<HexEditorState>,
+    pub hex_caret_visible: bool,
+    pub hex_copied_until: Option<std::time::Instant>,
     pub hovered_item: Option<ToolbarItem>,
     pub hovered_action: Option<PopupAction>,
     pub open_popup: OpenPopup,
@@ -103,6 +116,9 @@ impl Toolbar {
             custom_hue: init_h,
             custom_sat: init_s,
             custom_val: init_v,
+            hex_editor: None,
+            hex_caret_visible: true,
+            hex_copied_until: None,
             hovered_item: None,
             hovered_action: None,
             open_popup: OpenPopup::None,
@@ -145,7 +161,47 @@ impl Toolbar {
         self.color = crate::utils::hsv_to_rgb(self.custom_hue, self.custom_sat, self.custom_val);
     }
 
+    pub fn formatted_hex(&self) -> String {
+        format!("#{:02X}{:02X}{:02X}", self.color.0, self.color.1, self.color.2)
+    }
+
+    pub fn open_hex_editor(&mut self) {
+        let hex = self.formatted_hex();
+        let len = hex.len();
+        self.hex_editor = Some(HexEditorState {
+            buffer: hex,
+            cursor_idx: len,
+            select_all: true,
+            original_color: self.color,
+        });
+        self.hex_caret_visible = true;
+    }
+
+    pub fn commit_hex_editor(&mut self) -> Result<(u8, u8, u8), ()> {
+        if let Some(ed) = self.hex_editor.take() {
+            if let Some(rgb) = crate::utils::parse_hex_color_flexible(&ed.buffer) {
+                self.set_color_rgb(rgb);
+                Ok(rgb)
+            } else {
+                self.set_color_rgb(ed.original_color);
+                Err(())
+            }
+        } else {
+            Ok(self.color)
+        }
+    }
+
+    pub fn cancel_hex_editor(&mut self) -> bool {
+        if let Some(ed) = self.hex_editor.take() {
+            self.set_color_rgb(ed.original_color);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn dismiss_popup(&mut self) -> bool {
+        let _ = self.commit_hex_editor();
         if self.open_popup != OpenPopup::None {
             self.open_popup = OpenPopup::None;
             self.hovered_action = None;
@@ -361,21 +417,27 @@ impl Toolbar {
 
                 // 3. Custom Hue Spectrum Bar + Pipetta Button
                 let row3_y = py + 130.0;
-                let pip_w = 88.0;
-                let hue_w = 216.0;
+                let right_col_w = 108.0;
+                let hue_w = 200.0;
                 let hue_h = 24.0;
                 let hue_r = (start_x, row3_y, start_x + hue_w, row3_y + hue_h);
-                let pip_x = px + pw - 16.0 - pip_w;
-                let pip_r = (pip_x, row3_y, pip_x + pip_w, row3_y + hue_h);
+                let right_x = px + pw - 16.0 - right_col_w;
+                let pip_r = (right_x, row3_y, right_x + right_col_w, row3_y + hue_h);
 
                 acts.push((PopupAction::HueBar(self.custom_hue / 360.0), hue_r));
                 acts.push((PopupAction::Eyedropper, pip_r));
 
-                // 4. Lightness / Tone Bar (Hex code displayed next to it)
+                // 4. Lightness / Tone Bar + Editable Hex Input + Copy Button
                 let row4_y = row3_y + hue_h + 8.0;
-                let light_h = 20.0;
+                let light_h = 22.0;
                 let light_r = (start_x, row4_y, start_x + hue_w, row4_y + light_h);
+                let copy_w = 24.0;
+                let hex_w = right_col_w - copy_w - 4.0;
+                let hex_r = (right_x, row4_y, right_x + hex_w, row4_y + light_h);
+                let copy_r = (right_x + hex_w + 4.0, row4_y, right_x + right_col_w, row4_y + light_h);
                 acts.push((PopupAction::LightnessBar(0.5), light_r));
+                acts.push((PopupAction::EditHexInput, hex_r));
+                acts.push((PopupAction::CopyHex, copy_r));
 
                 // 5. Opacity presets: 25%, 50%, 75%, 100%
                 let op_y = py + 220.0;
@@ -588,8 +650,7 @@ impl Toolbar {
             }
 
             // C. Clicked on canvas outside both popup and toolbar: dismiss popup
-            self.open_popup = OpenPopup::None;
-            self.hovered_action = None;
+            let _ = self.dismiss_popup();
             return HitTestResult::OutsidePopupDismissed;
         }
 
@@ -986,18 +1047,101 @@ impl Toolbar {
                             let cy = (at + ab) / 2.0;
                             d2d.fill_ellipse(knob_x, cy, 5.0, 5.0, (1.0, 1.0, 1.0, 1.0));
                             d2d.draw_ellipse(knob_x, cy, 5.0, 5.0, (0.0, 0.0, 0.0, 0.6), 1.2);
+                        }
 
-                            // Hex pill next to lightness bar
-                            let hex_l = ar + 10.0;
-                            let hex_w = 88.0;
-                            let hex_r = hex_l + hex_w;
-                            let hex_str = format!("#{:02X}{:02X}{:02X}", self.color.0, self.color.1, self.color.2);
-                            let (cr, cg, cb) = ((self.color.0 as f32)/255.0, (self.color.1 as f32)/255.0, (self.color.2 as f32)/255.0);
-                            d2d.fill_rounded_rectangle(hex_l, at, hex_r, ab, 5.0, (1.0, 1.0, 1.0, 0.08));
-                            d2d.draw_rounded_rectangle(hex_l, at, hex_r, ab, 5.0, (1.0, 1.0, 1.0, 0.16), 1.0);
-                            d2d.fill_ellipse(hex_l + 12.0, cy, 4.0, 4.0, (cr, cg, cb, 1.0));
-                            d2d.draw_ellipse(hex_l + 12.0, cy, 4.0, 4.0, (1.0, 1.0, 1.0, 0.6), 0.8);
-                            d2d.draw_text_simple(&hex_str, hex_l + 20.0, at, hex_r - 2.0, ab, 11.0, (0.95, 0.95, 0.95, 1.0), true, true);
+                        PopupAction::EditHexInput => {
+                            let cy = (at + ab) / 2.0;
+                            let (cr, cg, cb) = (
+                                (self.color.0 as f32) / 255.0,
+                                (self.color.1 as f32) / 255.0,
+                                (self.color.2 as f32) / 255.0,
+                            );
+                            let is_editing = self.hex_editor.is_some();
+                            let (bg, border, border_w) = if is_editing {
+                                ((0.04, 0.06, 0.11, 0.96), (0.04, 0.52, 1.0, 0.95), 1.5)
+                            } else if is_hov {
+                                ((1.0, 1.0, 1.0, 0.14), (1.0, 1.0, 1.0, 0.42), 1.0)
+                            } else {
+                                ((1.0, 1.0, 1.0, 0.08), (1.0, 1.0, 1.0, 0.18), 1.0)
+                            };
+                            d2d.fill_rounded_rectangle(al, at, ar, ab, 5.0, bg);
+                            d2d.draw_rounded_rectangle(al, at, ar, ab, 5.0, border, border_w);
+                            d2d.fill_ellipse(al + 9.0, cy, 4.0, 4.0, (cr, cg, cb, 1.0));
+                            d2d.draw_ellipse(al + 9.0, cy, 4.0, 4.0, (1.0, 1.0, 1.0, 0.65), 0.8);
+
+                            let text_l = al + 17.0;
+                            let text_r = ar - 4.0;
+                            if let Some(ed) = &self.hex_editor {
+                                if ed.select_all && !ed.buffer.is_empty() {
+                                    let sel_w = d2d.measure_singleline_width(&ed.buffer, 11.0, true);
+                                    let sel_r = (text_l + sel_w + 1.0).min(text_r);
+                                    d2d.fill_rounded_rectangle(
+                                        text_l - 1.0,
+                                        at + 3.0,
+                                        sel_r,
+                                        ab - 3.0,
+                                        2.5,
+                                        (0.04, 0.52, 1.0, 0.45),
+                                    );
+                                }
+                                d2d.draw_text_simple(
+                                    &ed.buffer,
+                                    text_l,
+                                    at,
+                                    text_r,
+                                    ab,
+                                    11.0,
+                                    (1.0, 1.0, 1.0, 1.0),
+                                    true,
+                                    false,
+                                );
+                                if self.hex_caret_visible && !ed.select_all {
+                                    let prefix = &ed.buffer[..ed.cursor_idx.min(ed.buffer.len())];
+                                    let caret_x = (text_l + d2d.measure_singleline_width(prefix, 11.0, true)).min(text_r);
+                                    d2d.draw_line(caret_x, at + 4.0, caret_x, ab - 4.0, (1.0, 1.0, 1.0, 0.95), 1.4);
+                                }
+                            } else {
+                                let hex_str = self.formatted_hex();
+                                d2d.draw_text_simple(
+                                    &hex_str,
+                                    text_l,
+                                    at,
+                                    text_r,
+                                    ab,
+                                    11.0,
+                                    (0.95, 0.95, 0.95, 1.0),
+                                    true,
+                                    false,
+                                );
+                            }
+                        }
+
+                        PopupAction::CopyHex => {
+                            let is_copied = self
+                                .hex_copied_until
+                                .map(|until| std::time::Instant::now() < until)
+                                .unwrap_or(false);
+                            let (bg, border) = if is_copied {
+                                ((0.16, 0.72, 0.36, 0.38), (0.22, 0.85, 0.45, 0.90))
+                            } else if is_hov {
+                                ((1.0, 1.0, 1.0, 0.18), (1.0, 1.0, 1.0, 0.40))
+                            } else {
+                                ((1.0, 1.0, 1.0, 0.08), (1.0, 1.0, 1.0, 0.18))
+                            };
+                            d2d.fill_rounded_rectangle(al, at, ar, ab, 5.0, bg);
+                            d2d.draw_rounded_rectangle(al, at, ar, ab, 5.0, border, 1.0);
+                            let cx = (al + ar) / 2.0;
+                            let cy = (at + ab) / 2.0;
+                            if is_copied {
+                                d2d.draw_checkmark_icon(cx, cy, 4.5, (1.0, 1.0, 1.0, 1.0), 1.6);
+                            } else {
+                                let col = if is_hov {
+                                    (1.0, 1.0, 1.0, 1.0)
+                                } else {
+                                    (0.85, 0.88, 0.94, 1.0)
+                                };
+                                d2d.draw_clipboard_icon(cx, cy, col, 1.2);
+                            }
                         }
 
                         PopupAction::Eyedropper => {

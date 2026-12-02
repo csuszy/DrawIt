@@ -1,3 +1,4 @@
+use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use windows::core::{w, PCWSTR, Result};
 use windows::Win32::Foundation::HWND;
@@ -8,17 +9,21 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
-    D2D1_CAP_STYLE_TRIANGLE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_TRIANGLE, D2D1_ELLIPSE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LAYER_OPTIONS_NONE,
+    D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_REGULAR,
+    DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS,
+    DWRITE_WORD_WRAPPING_WRAP,
 };
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 pub struct D2DContext {
@@ -757,6 +762,14 @@ impl D2DContext {
         self.draw_line(cx + 4.0, cy - 4.0, cx + 4.0, cy - 1.0, color, stroke_width);
     }
 
+    pub fn draw_move_grip_icon(&self, cx: f32, cy: f32, color: (f32, f32, f32, f32)) {
+        for dx in [-3.5f32, 0.0, 3.5] {
+            for dy in [-1.8f32, 1.8] {
+                self.fill_ellipse(cx + dx, cy + dy, 1.15, 1.15, color);
+            }
+        }
+    }
+
     pub fn draw_polyline(
         &self,
         points: &[(f32, f32)],
@@ -857,6 +870,296 @@ impl D2DContext {
                 );
             }
         }
+    }
+
+    pub fn measure_singleline_width(&self, text: &str, size: f32, bold: bool) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let weight = if bold {
+            DWRITE_FONT_WEIGHT_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_REGULAR
+        };
+        if let Ok(format) = self.create_text_format(w!("Segoe UI"), size, weight, false) {
+            let utf16: Vec<u16> = text.encode_utf16().collect();
+            unsafe {
+                if let Ok(layout) = self.dwrite_factory.CreateTextLayout(&utf16, &format, 1000.0, 100.0) {
+                    let mut metrics = DWRITE_TEXT_METRICS::default();
+                    if layout.GetMetrics(&mut metrics).is_ok() {
+                        return metrics.widthIncludingTrailingWhitespace;
+                    }
+                }
+            }
+        }
+        0.0
+    }
+
+    pub fn create_wrapped_text_layout(
+        &self,
+        text: &str,
+        max_width: f32,
+        size: f32,
+        bold: bool,
+    ) -> Result<IDWriteTextLayout> {
+        let weight = if bold {
+            DWRITE_FONT_WEIGHT_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_REGULAR
+        };
+        unsafe {
+            let format = self.dwrite_factory.CreateTextFormat(
+                w!("Segoe UI"),
+                None,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("hu-HU"),
+            )?;
+            let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+
+            let utf16: Vec<u16> = text.encode_utf16().collect();
+            let layout = self.dwrite_factory.CreateTextLayout(
+                &utf16,
+                &format,
+                max_width.max(20.0),
+                10000.0,
+            )?;
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            Ok(layout)
+        }
+    }
+
+    /// Computes total outer box size `(width, height)` for a wrapped text box including padding.
+    pub fn measure_text_box_size(&self, text: &str, box_width: f32, font_size: f32) -> (f32, f32) {
+        const PAD_X: f32 = 10.0;
+        const PAD_Y: f32 = 6.0;
+        let inner_w = (box_width - PAD_X * 2.0).max(20.0);
+        let sample = if text.is_empty() { " " } else { text };
+        if let Ok(layout) = self.create_wrapped_text_layout(sample, inner_w, font_size, true) {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            unsafe {
+                if layout.GetMetrics(&mut metrics).is_ok() {
+                    let min_h = font_size * 1.35 + PAD_Y * 2.0;
+                    return (box_width, (metrics.height + PAD_Y * 2.0).max(min_h));
+                }
+            }
+        }
+        (box_width, font_size * 1.35 + PAD_Y * 2.0)
+    }
+
+    /// Maps a local `(rel_x, rel_y)` inside the text box to the nearest UTF-8 byte index.
+    pub fn hit_test_text_box_point(
+        &self,
+        text: &str,
+        box_width: f32,
+        font_size: f32,
+        rel_x: f32,
+        rel_y: f32,
+    ) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        const PAD_X: f32 = 10.0;
+        const PAD_Y: f32 = 6.0;
+        let inner_w = (box_width - PAD_X * 2.0).max(20.0);
+        if let Ok(layout) = self.create_wrapped_text_layout(text, inner_w, font_size, true) {
+            let mut is_trailing = windows::Win32::Foundation::BOOL(0);
+            let mut is_inside = windows::Win32::Foundation::BOOL(0);
+            let mut hm = DWRITE_HIT_TEST_METRICS::default();
+            unsafe {
+                if layout
+                    .HitTestPoint(
+                        (rel_x - PAD_X).max(0.0),
+                        (rel_y - PAD_Y).max(0.0),
+                        &mut is_trailing,
+                        &mut is_inside,
+                        &mut hm,
+                    )
+                    .is_ok()
+                {
+                    let u16_pos = hm.textPosition + if is_trailing.as_bool() { hm.length } else { 0 };
+                    return utf16_offset_to_utf8_byte(text, u16_pos);
+                }
+            }
+        }
+        text.len()
+    }
+
+    /// Returns caret `(x, y, height)` relative to the top-left of the text box.
+    pub fn caret_rect_in_text_box(
+        &self,
+        text: &str,
+        box_width: f32,
+        font_size: f32,
+        byte_idx: usize,
+    ) -> (f32, f32, f32) {
+        const PAD_X: f32 = 10.0;
+        const PAD_Y: f32 = 6.0;
+        let inner_w = (box_width - PAD_X * 2.0).max(20.0);
+        if text.is_empty() {
+            return (PAD_X, PAD_Y, font_size * 1.25);
+        }
+        if let Ok(layout) = self.create_wrapped_text_layout(text, inner_w, font_size, true) {
+            let u16_pos = utf8_byte_to_utf16_offset(text, byte_idx);
+            let mut cx = 0.0;
+            let mut cy = 0.0;
+            let mut hm = DWRITE_HIT_TEST_METRICS::default();
+            unsafe {
+                if layout
+                    .HitTestTextPosition(u16_pos, false, &mut cx, &mut cy, &mut hm)
+                    .is_ok()
+                {
+                    return (PAD_X + cx, PAD_Y + cy, hm.height.max(font_size * 1.15));
+                }
+            }
+        }
+        (PAD_X, PAD_Y, font_size * 1.25)
+    }
+
+    /// Moves caret vertically by `delta_lines` (-1 for up, +1 for down) using visual layout metrics.
+    pub fn move_caret_vertical_in_text_box(
+        &self,
+        text: &str,
+        box_width: f32,
+        font_size: f32,
+        byte_idx: usize,
+        delta_lines: i32,
+    ) -> usize {
+        let (cx, cy, ch) = self.caret_rect_in_text_box(text, box_width, font_size, byte_idx);
+        let target_y = (cy + (delta_lines as f32) * ch.max(font_size * 1.15) + ch * 0.45).max(0.0);
+        self.hit_test_text_box_point(text, box_width, font_size, cx, target_y)
+    }
+
+    /// Draws a wrapped text box with optional drop shadow and frosted blur backdrop.
+    /// Returns the rendered outer box `(width, height)`.
+    pub fn draw_text_box_content(
+        &self,
+        text: &str,
+        pos: (f32, f32),
+        box_width: f32,
+        color: (f32, f32, f32, f32),
+        font_size: f32,
+        has_shadow: bool,
+        has_background: bool,
+        blur_bitmap: Option<&ID2D1Bitmap>,
+        placeholder: Option<&str>,
+    ) -> (f32, f32) {
+        const PAD_X: f32 = 10.0;
+        const PAD_Y: f32 = 6.0;
+        let inner_w = (box_width - PAD_X * 2.0).max(20.0);
+
+        let is_placeholder = text.is_empty() && placeholder.is_some();
+        let draw_str = if is_placeholder {
+            placeholder.unwrap_or("")
+        } else {
+            text
+        };
+
+        let (total_w, total_h) = self.measure_text_box_size(draw_str, box_width, font_size);
+        let l = pos.0;
+        let t = pos.1;
+        let r = l + total_w;
+        let b = t + total_h;
+        let radius = 8.0;
+
+        if has_background {
+            let lum = 0.299 * color.0 + 0.587 * color.1 + 0.114 * color.2;
+            let (tint, border_col) = if lum < 0.35 {
+                ((0.96, 0.97, 0.99, 0.72), (0.10, 0.14, 0.22, 0.28))
+            } else {
+                ((0.06, 0.08, 0.13, 0.68), (1.0, 1.0, 1.0, 0.22))
+            };
+
+            if let Some(bmp) = blur_bitmap {
+                unsafe {
+                    let rrect = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F { left: l, top: t, right: r, bottom: b },
+                        radiusX: radius,
+                        radiusY: radius,
+                    };
+                    if let Ok(geom) = self.factory.CreateRoundedRectangleGeometry(&rrect) {
+                        let mut layer_params = D2D1_LAYER_PARAMETERS {
+                            contentBounds: rrect.rect,
+                            geometricMask: ManuallyDrop::new(Some(geom.into())),
+                            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            maskTransform: Matrix3x2 {
+                                M11: 1.0,
+                                M12: 0.0,
+                                M21: 0.0,
+                                M22: 1.0,
+                                M31: 0.0,
+                                M32: 0.0,
+                            },
+                            opacity: 1.0,
+                            opacityBrush: ManuallyDrop::new(None),
+                            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                        };
+                        self.target.PushLayer(&layer_params, None);
+                        ManuallyDrop::drop(&mut layer_params.geometricMask);
+                        let bmp_size = bmp.GetSize();
+                        let cl = l.clamp(0.0, bmp_size.width);
+                        let ct = t.clamp(0.0, bmp_size.height);
+                        let cr = r.clamp(0.0, bmp_size.width);
+                        let cb = b.clamp(0.0, bmp_size.height);
+                        if cr > cl && cb > ct {
+                            self.draw_bitmap_crop(bmp, cl, ct, cr, cb, cl, ct, cr, cb, 1.0);
+                        }
+                        self.target.PopLayer();
+                    }
+                }
+            }
+
+            self.fill_rounded_rectangle(l, t, r, b, radius, tint);
+            self.draw_rounded_rectangle(l, t, r, b, radius, border_col, 1.0);
+        }
+
+        if !draw_str.is_empty() {
+            if let Ok(layout) = self.create_wrapped_text_layout(draw_str, inner_w, font_size, true) {
+                unsafe {
+                    if has_shadow && !is_placeholder {
+                        let lum = 0.299 * color.0 + 0.587 * color.1 + 0.114 * color.2;
+                        let sh_col = if lum < 0.18 {
+                            (1.0, 1.0, 1.0, 0.55)
+                        } else {
+                            (0.0, 0.0, 0.0, 0.72)
+                        };
+                        let sh_offset = (font_size * 0.065).clamp(1.2, 2.8);
+                        self.set_brush_color(sh_col.0, sh_col.1, sh_col.2, sh_col.3);
+                        self.target.DrawTextLayout(
+                            D2D_POINT_2F {
+                                x: l + PAD_X + sh_offset,
+                                y: t + PAD_Y + sh_offset,
+                            },
+                            &layout,
+                            &self.brush,
+                            windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                        );
+                    }
+
+                    let draw_col = if is_placeholder {
+                        (color.0, color.1, color.2, 0.45)
+                    } else {
+                        color
+                    };
+                    self.set_brush_color(draw_col.0, draw_col.1, draw_col.2, draw_col.3);
+                    self.target.DrawTextLayout(
+                        D2D_POINT_2F {
+                            x: l + PAD_X,
+                            y: t + PAD_Y,
+                        },
+                        &layout,
+                        &self.brush,
+                        windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                    );
+                }
+            }
+        }
+
+        (total_w, total_h)
     }
 
     pub fn create_bitmap_from_bgra(&self, width: u32, height: u32, data: &[u8]) -> Result<ID2D1Bitmap> {
@@ -1176,5 +1479,43 @@ impl D2DContext {
                 }
             }
         }
+    }
+}
+
+pub fn utf8_byte_to_utf16_offset(text: &str, byte_idx: usize) -> u32 {
+    let clamped = byte_idx.min(text.len());
+    // Snap down to char boundary if needed
+    let mut boundary = clamped;
+    while boundary > 0 && !text.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    text[..boundary].encode_utf16().count() as u32
+}
+
+pub fn utf16_offset_to_utf8_byte(text: &str, utf16_idx: u32) -> usize {
+    let mut u16_acc: u32 = 0;
+    for (byte_pos, ch) in text.char_indices() {
+        if u16_acc >= utf16_idx {
+            return byte_pos;
+        }
+        u16_acc += ch.len_utf16() as u32;
+    }
+    text.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_utf8_utf16_offset_roundtrip() {
+        let s = "Árvíztűrő 😀 sor\nÚj";
+        for (byte_pos, _) in s.char_indices() {
+            let u16_pos = utf8_byte_to_utf16_offset(s, byte_pos);
+            let rt = utf16_offset_to_utf8_byte(s, u16_pos);
+            assert_eq!(rt, byte_pos);
+        }
+        let end_u16 = utf8_byte_to_utf16_offset(s, s.len());
+        assert_eq!(utf16_offset_to_utf8_byte(s, end_u16), s.len());
     }
 }

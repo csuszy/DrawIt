@@ -1,9 +1,9 @@
-# DrawIt – Részletes Funkcióleírás és Felhasználói Kézikönyv
+﻿# DrawIt – Részletes Funkcióleírás és Felhasználói Kézikönyv
 
 <p align="center">
   <img src="img/DrawIt_logo.svg" width="120" height="120" alt="DrawIt Logo" />
   <br>
-  <strong>DrawIt v0.3.0</strong><br>
+  <strong>DrawIt v0.5.0</strong><br>
   <em>Hardveresen gyorsított, natív képernyőannotáló, magyarázó és képmetsző eszköz Windows 10 és 11 rendszerekre</em>
 </p>
 
@@ -34,7 +34,7 @@ A **DrawIt** egyetlen önálló futtatható állományból (`DrawIt.exe`) álló
 * **Direct2D és DirectWrite hardveres gyorsítás**: Minden vonal, görbe, ikon és szöveg közvetlenül a grafikus processzoron (GPU) renderelődik, mikromásodperces válaszidővel és 60+ FPS simasággal.
 * **Nulla külső függőség**: Nem igényel sem .NET-et, sem Visual C++ Redistributable csomagokat, sem más telepítőt.
 * **100% Hordozható (Portable)**: Közvetlenül pendrive-ról vagy bármilyen mappából futtatható. A beállításokat egyetlen helyi `DrawIt.json` fájlban rögzíti.
-* **Minimális erőforrásigény**: A futtatható fájl mérete mindössze ~740 KB, futásidejű memóriahasználata pedig elenyésző (~15–25 MB).
+* **Minimális erőforrásigény**: A futtatható fájl mérete mindössze **~965 KB**, futásidejű memóriahasználata pedig elenyésző (~15–25 MB).
 * **Biztonságos és jogosultságkímélő**: Hagyományos felhasználói jogosultságokkal (`asInvoker`) fut, soha nem kér rendszergazdai (UAC) megerősítést.
 
 ---
@@ -113,18 +113,21 @@ A DrawIt tizenkét dedikált eszközt biztosít, amelyek a billentyűzetről azo
   2. *2. fázis*: Az egér felengedése után az egérmutató mozgatásával valós időben hajlíthatod meg a másodfokú Bézier görbét a kívánt irányba és ívre.
   3. *Lezárás*: Egyetlen kattintás rögzíti a kész görbét.
 
-### 9. Szövegbeviteli Mező (Text) – Alapértelmezett gomb: `T`
-* **Mire való**: Megjegyzések, címkék, kiegészítő magyarázatok közvetlen gépelése a képernyőre.
-* **Működése**:
-  - Kattints a képernyő kívánt pontjára: azonnal megjelenik a villogó szövegkurzor.
-  - Gépeld be a magyarázatot (teljes Unicode és magyar ékezetes karaktertámogatás).
-  - Az `Enter` leüti a szöveget és rögzíti a vásznon.
-  - Az `Esc` gombbal a megkezdett szövegbevitel elvethető.
-  - A szöveg mérete a vonalvastagság állításával (vagy `Ctrl + Egérgörgővel`) arányosan skálázódik.
+### 9. Többsoros, Átméretezhető Szövegdoboz (Text Box) – Alapértelmezett gomb: `T`
+* **Mire való**: Többsoros megjegyzések, címkék és kiemelt magyarázó szövegdobozok elhelyezése közvetlenül a képernyőre.
+* **Létrehozás és működés**:
+  - **Kattintás vagy húzás**: Egyszeri kattintással egy alapértelmezett (`360 px`) széles szövegdoboz nyílik meg, húzással pedig tetszőleges kezdőszélesség (`120–1800 px`) adható meg az aktív monitoron belül.
+  - **Többsoros gépelés és automatikus sortörés**: Az `IDWriteTextLayout` motor a doboz szélessége alapján automatikusan töri a sorokat, a magasság pedig dinamikusan követi a tartalmat. Az **`Enter`** új sort kezd (teljes Unicode és magyar ékezet-támogatással).
+  - **Szerkesztés és navigáció**: Támogatott az egérrel történő kurzorpozicionálás, a fel/le/jobbra/balra nyilak, `Home`/`End`, `Ctrl + Home`/`End`, valamint `Ctrl + A`, `Ctrl + C` és `Ctrl + V`.
+  - **Mozgatás és szélesség-méretezés**: Szerkesztő módban a felső fogantyúval / szegéllyel áthelyezhető a doboz, a bal és jobb oldalsó fogantyúkkal pedig valós időben változtatható a szélessége.
+  - **Árnyék és Elmosott Háttér (Frosted Glass)**: A szövegdoboz feletti minieszköztárról külön-külön be- és kikapcsolható a betűárnyék (`Árnyék`) és a lekerekített, elmosott hátterű doboz (`Háttér`), illetve a zöld pipa (`Kész`) gomb.
+  - **Lezárás**: **`Esc`**, **`Ctrl + Enter`**, a **`Kész`** gomb, vagy a dobozon kívüli kattintás elmenti a szöveget, és visszaadja a normál rajzfelületet.
+  - **Utólagos szerkesztés duplaklikkel**: Bármely meglévő szövegdobozra **bármilyen rajzeszközből duplán kattintva** újra megnyitható, áthelyezhető, átméretezhető és módosítható (a duplaklikk időzítése a Beállításokban állítható `150–700 ms` között, így a szimpla kattintásos pontozás nem ütközik vele).
+  - A szöveg betűmérete a vonalvastagság állításával (vagy `Egérgörgővel` / `Ctrl + Egérgörgővel`) arányosan skálázódik.
 
 ### 10. Valós Idejű Elmosás / Cenzúrázás (Blur) – Alapértelmezett gomb: `X`
 * **Mire való**: Képernyőrészek optikai elhomályosítása, érzékeny képek vagy szövegek gyors cenzúrázása videófelvételek vagy prezentációk alatt.
-* **Működése**: Átlós húzással jelöld ki a területet. A DrawIt közvetlenül a GPU-n valós idejű Gauss-elmosást (Blur) hajt végre az adott téglalap alatt lévő asztaltartalmon.
+* **Működése**: Átlós húzással jelöld ki a területet. A DrawIt közvetlenül a GPU-n valós idejű Gauss-elmosást (Blur) hajt végre az adott téglalap alatt lévő asztaltartalmon. **Elmosás (`Blur`) módban az egérgörgővel 10% és 100% között fokozatmentesen állítható az elmosás erőssége.**
 
 ### 11. Képmetsző és Kivágó (Snip) – Alapértelmezett gomb: `S`
 * **Mire való**: Képernyőrészlet gyors kivágása és közvetlen exportálása.
@@ -156,11 +159,12 @@ A paletta két sorban összesen 18 gondosan összeállított színt tartalmaz:
 * **Felső sor (Alapszínek)**: Piros, Narancs, Sárga, Zöld, Cián, Kék, Lila, Fehér, Fekete.
 * **Alsó sor (Dizájner pasztell árnyalatok)**: Karmazsin, Korall, Borostyán, Lime, Türkiz, Indigó, Rózsaszín, Világosszürke, Palaszürke.
 
-### Egyedi Színskála és Keverő
+### Egyedi Színskála, Keverő, HEX Szerkesztő és Másolás
 Ha a beépített 18 színen kívül más árnyalatra van szükség:
 * **Hue csúszka**: Folytonos szivárvány spektrum a kívánt színárnyalat kiválasztásához.
-* **Világosság/Telítettség mátrix**: Sötétebb vagy élénkebb tónusok finomhangolása.
-* **HEX kód kijelző**: Élőben mutatja az aktuális színt hexadecimális formátumban (pl. `#34C759`).
+* **Világosság/Telítettség csúszka**: Sötétebb vagy élénkebb tónusok finomhangolása.
+* **Kézzel szerkeszthető `#HEX` mező**: A színkód mezőre (`#RRGGBB`) kattintva kézzel is begépelhető vagy beilleszthető (`Ctrl + V`) a hexadecimális kód. Gépelés közben 6 hex jegynél élőben frissül a szín (a csúszkák és egy nyitott szövegdoboz színe is!), az `Enter` / `Tab` vagy mellékattintás véglegesíti (`#RGB` rövidítést is kibővít), az `Esc` pedig visszavonja.
+* **Egykattintásos HEX másolás**: A HEX mező melletti vágólap ikonra kattintva (akár szerkesztés közben is, vagy `Ctrl + C`-vel) a `#RRGGBB` színkód azonnal vágólapra másolható.
 
 ### Vonalvastagság (Stroke Thickness)
 * **Gyorsméret gombok**: `2 px` (finom vonal), `4 px` (standard kiemelés), `8 px` (erős jelölés), `12 px` (vastag filctoll).
@@ -254,13 +258,14 @@ A Dokkoló Logo menüjéből vagy a Rendszertálca ikon jobbklikkes menüjéből
 ### 1. Általános Fül (General)
 * **Nyelvválasztás**: Automatikusan a Windows rendszer nyelvéhez igazodik (ha magyar a Windows, magyarul indul; bármely más rendszer esetén angolul). A felhasználó valós időben, egyetlen kattintással bármikor válthat a **Magyar** és az **English** felület között.
 * **Globális indítóbillentyű (Global Hotkey)**:
-  - Kiválasztható a számodra legkényelmesebb billentyűkombináció a rajzoló bárhonnan történő előhívásához:
+  - Kiválasztható a számodra legkényelmesebb billentyűkombináció (mentés után azonnal, élőben átvált, egyszerre csak a választott billentyű él):
     - `Ctrl + 2` (alapértelmezett)
     - `F8`
     - `Ctrl + Alt + D`
     - `Win + Alt + D`
+* **Duplaklikk érzékenysége (150–700 ms csúszka)**: Beállítható, mennyi ideig várjon a program a második kattintásra meglévő szövegdobozok duplaklikkes szerkesztésénél (alapértelmezett: `350 ms`).
 * **Windows indításakor fusson (Autostart)**: Egyetlen kattintással be- és kikapcsolható a rendszerindításkori háttérben való elindulás (a Windows Registry `CurrentVersion\Run` bejegyzésén keresztül).
-* **Automatikus frissítéskeresés**: Beállítható, hogy a szoftver indításkor automatikusan ellenőrizze-e a legújabb kiadást a GitHubon.
+* **Automatikus frissítéskeresés**: Beállítható, hogy a hordozható szoftver indításkor automatikusan ellenőrizze-e a legújabb kiadást a GitHubon.
 
 ### 2. Gombkiosztás Fül (Keybindings)
 Mind a 12 rajzeszköz gyorsbillentyűje teljes mértékben testreszabható!
@@ -299,8 +304,8 @@ A DrawIt modern, beépített frissítési mechanizmussal rendelkezik:
   - Új verzió megjelenésekor értesítést küld.
   - A felhasználó jóváhagyásával helyben letölti az új futtatható állományt, biztonságosan lecseréli a régit és újraindítja az alkalmazást.
 * **Microsoft Store kiadás**:
-  - A Store-ból telepített csomag automatikusan kezeli a frissítéseket a Windows Áruházon keresztül.
-  - A menüben található frissítéskereső közvetlenül megnyitja a Microsoft Store termékoldalát.
+  - A Store-ból telepített csomag a natív `Windows.Services.Store.StoreContext` API segítségével a háttérben automatikusan észleli a Store-ban megjelent újabb kiadásokat, értesíti a felhasználót, és kérésre közvetlenül alkalmazáson belül letölti/telepíti a frissítést.
+  - A menüben található frissítéskereső kézzel is ellenőrizhető, illetve megnyitja a Microsoft Store termékoldalát.
 
 ---
 
@@ -317,16 +322,16 @@ A DrawIt modern, beépített frissítési mechanizmussal rendelkezik:
 | **`C`** | **Kör / Ellipszis (Circle)** | Kerek körvonal területkiemeléshez |
 | **`N`** | **Számozott nyíl (Badge)** | Növekvő sorszámozott kör és folyamatnyíl (1, 2, 3...) |
 | **`V`** | **Bézier ív (Curve)** | Kétfázisú hajlított ív: 1. vonalhúzás, 2. hajlítás mozgatással |
-| **`T`** | **Szövegbevitel (Text)** | Kattintásra azonnali szövegdoboz (`Enter` rögzít, `Esc` elvet) |
-| **`X`** | **Cenzúrázó elmosás (Blur)** | Valós idejű optikai Gauss-elmosás privát részekhez |
-| **`S`** | **Képmetsző (Snip)** | Területkijelölés lebegő akciógombokkal (Másolás, PNG, PDF) |
-| **`I`** | **Színpipetta (Pipette)** | 7×-es lupé célkereszttel és élő HEX színmintavételezéssel |
+| **`T`** | **Szövegdoboz (Text)** | Kattintásra vagy húzásra többsoros szövegdoboz (`Enter`: új sor, `Esc`/`Ctrl+Enter`: mentés) |
+| **`X`** | **Cenzúrázó elmosás (Blur)** | Valós idejű GPU Gauss-elmosás (görgővel állítható erősség: 10–100%) |
+| **`S`** | **Képmetsző (Snip)** | Területkijelölés akciógombokkal (Másolás, OCR Szöveg Másolás, PNG, PDF) |
+| **`I`** | **Színpipetta (Pipette)** | 7×-es lupé célkereszttel és élő HEX/RGB színmintavételezéssel |
 
 ### Rugós Gyorsvezérlés (Nyomva tartva)
 | Billentyűkombináció | Működés |
 | :--- | :--- |
 | **`Shift` nyomva tartva** | Bármely eszközből azonnal átvált **Egyenes vonalra**, felengedve visszatér |
-| **`Ctrl` nyomva tartva** | Bármely eszközből azonnal átvált **Folyamatnyílra**, felengedve visszatér |
+| **`Ctrl` nyomva tartva** | Bármely eszközből azonnal átvált **Folyamatnyílra**, felengedve visszatér (`AltGr`-védelemmel) |
 | **`Ctrl + Shift` nyomva tartva** | Bármely eszközből azonnal átvált **Számozott nyílra** (1, 2, 3...) |
 | **Eszközgomb nyomva tartva** | Ideiglenes eszközhasználat: felengedéskor azonnal visszatér az előző eszközre |
 
@@ -334,9 +339,10 @@ A DrawIt modern, beépített frissítési mechanizmussal rendelkezik:
 | Billentyű / Egérművelet | Funkció |
 | :--- | :--- |
 | **`Ctrl + 2`** *(vagy `F8`, `Ctrl+Alt+D`, `Win+Alt+D`)* | Rajzolófelület be- és kikapcsolása globálisan a Windowsban bárhonnan |
-| **`Ctrl + Egérgörgő`** *(vagy görgő)* | Vonalvastagság és szövegméret azonnali fokozatmentes állítása (1–32 px) |
+| **`Egérgörgő`** *(vagy `Ctrl + Egérgörgő`)* | Vonalvastagság és szövegméret (1–32 px), vagy Blur erősség (10–100%) állítása |
+| **`Dupla kattintás szövegen`** | Meglévő szövegdoboz szerkesztése, mozgatása, méretezése bármilyen eszközről |
 | **`Jobb egérkattintás`** | Menük bezárása / Pipetta elvetése / Rajzolás megszakítása / Kilépés |
-| **`Esc`** | Kijelölés megszakítása / Megkezdett szöveg elvetése / Rajzolófelület bezárása |
+| **`Esc`** | Szövegdoboz mentése és bezárása / HEX szerkesztés visszavonása / Kijelölés törlése / Kilépés |
 | **`Ctrl + Z`** | Legutóbbi lépés visszavonása (Undo) |
 | **`Ctrl + Y`** | Visszavont lépés újraalkalmazása (Redo) |
 | **`Delete`** *(vagy Trash ikon)* | Teljes vászon letisztítása és sorszámláló visszaállítása 1-re |

@@ -44,20 +44,8 @@ fn main() {
         // 3. COM Apartment initialization for Direct2D, DirectWrite, Shell & Dialogs
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
-        // 3b. Cleanup any previous update artifacts and start background update check (disabled for Microsoft Store builds)
-        #[cfg(not(feature = "store"))]
-        {
-            updater::cleanup_old_exe();
-            let app_settings = settings::load_settings();
-            if app_settings.check_updates {
-                std::thread::spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
-                    if let Ok(Some(info)) = updater::check_for_update() {
-                        updater::set_available_update(Some(info));
-                    }
-                });
-            }
-        }
+        // 3b. Cleanup any previous update artifacts
+        updater::cleanup_old_exe();
 
         // 3c. Initialize Standalone Toast HUD Window
         let _toast_hwnd = toast::init_toast_window();
@@ -88,6 +76,38 @@ fn main() {
                 return;
             }
         };
+
+        // 5b. Background update check (works for both Store via StoreContext and Standalone via GitHub Releases)
+        #[cfg(feature = "store")]
+        updater::set_store_owner_hwnd(overlay_hwnd);
+
+        {
+            let app_settings = settings::load_settings();
+            if app_settings.check_updates {
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    if let Ok(Some(info)) = updater::check_for_update() {
+                        let lang = settings::get_settings().language;
+                        let msg = lang.toast_update_available(&info.tag);
+                        updater::set_available_update(Some(info));
+                        tray::show_tray_balloon("DrawIt", &msg);
+                    }
+                    // For long-running tray sessions in Store mode, re-check every 4 hours
+                    #[cfg(feature = "store")]
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(4 * 3600));
+                        if let Ok(Some(info)) = updater::check_for_update() {
+                            if updater::get_available_update().is_none() {
+                                let lang = settings::get_settings().language;
+                                let msg = lang.toast_update_available(&info.tag);
+                                updater::set_available_update(Some(info));
+                                tray::show_tray_balloon("DrawIt", &msg);
+                            }
+                        }
+                    }
+                });
+            }
+        }
 
         // 6. Win32 Message Loop
         let mut msg = MSG::default();

@@ -383,6 +383,20 @@ impl Language {
         }
     }
 
+    pub fn toast_hex_copied(&self, hex: &str) -> String {
+        match self {
+            Language::Hu => format!("Hexa kód másolva: {}", hex),
+            Language::En => format!("Hex code copied: {}", hex),
+        }
+    }
+
+    pub fn toast_hex_invalid(&self) -> &'static str {
+        match self {
+            Language::Hu => "Érvénytelen hexa kód (pl. #FF3B30)",
+            Language::En => "Invalid hex code (e.g. #FF3B30)",
+        }
+    }
+
     pub fn toast_pipette_prompt(&self) -> &'static str {
         match self {
             Language::Hu => "Pipetta: Kattints a képernyőre a szín mintavételezéséhez! (Esc: mégse)",
@@ -555,6 +569,41 @@ impl Language {
         }
     }
 
+    pub fn settings_dblclick_speed(&self, ms: u32) -> String {
+        match self {
+            Language::Hu => format!("Szöveg duplaklikk sebessége: {} ms", ms),
+            Language::En => format!("Text double-click speed: {} ms", ms),
+        }
+    }
+
+    pub fn text_shadow_label(&self) -> &'static str {
+        match self {
+            Language::Hu => "Árnyék",
+            Language::En => "Shadow",
+        }
+    }
+
+    pub fn text_bg_label(&self) -> &'static str {
+        match self {
+            Language::Hu => "Háttér",
+            Language::En => "Backdrop",
+        }
+    }
+
+    pub fn text_done_label(&self) -> &'static str {
+        match self {
+            Language::Hu => "Kész",
+            Language::En => "Done",
+        }
+    }
+
+    pub fn text_placeholder(&self) -> &'static str {
+        match self {
+            Language::Hu => "Írj szöveget...",
+            Language::En => "Type text...",
+        }
+    }
+
     pub fn settings_ocr_active(&self, lang_tag: &str) -> String {
         match self {
             Language::Hu => format!("Elérhető és működik (Windows natív motor: {})", lang_tag),
@@ -627,9 +676,10 @@ impl Language {
                 "• Takarás: Kitöltött téglalap érzékeny adatok, jelszavak azonnali maszkolására",
                 "• Számozás: Húzzon egy nyilat, a számozott körjelvény automatikusan a nyíl tövére kerül",
                 "• Ív: Húzzon egy vonalat, engedje fel az egeret, hajlítsa meg a kurzorral, majd kattintson",
-                "• Szöveg: Kattintson bárhová és gépeljen közvetlenül a vászonra (Enter lezár)",
-                "• Elmosás: Érzékeny adatok, képernyőterületek azonnali elhomályosítása",
-                "• Kivágás: Képernyőrészlet kijelölése kép- vagy Szöveg Másoláshoz (OCR), mentéshez",
+                "• Szöveg: Kattintson vagy húzzon dobozt (Enter: új sor, Esc/Ctrl+Enter: mentés)",
+                "  ↳ Szélek húzása: szélesség | Fogantyú: mozgatás | Árnyék & Elmosott háttér | Duplaklikk: javítás",
+                "• Elmosás: Területek elhomályosítása (görgővel: elmosás erőssége 10–100%)",
+                "• Kivágás: Képernyőrészlet kijelölése másoláshoz, Szöveg Másoláshoz (OCR), PNG/PDF mentéshez",
             ],
             Language::En => &[
                 "• Pen / Line / Arrow: Freehand drawing, straight lines and directional arrows",
@@ -637,9 +687,10 @@ impl Language {
                 "• Mask: Solid filled rectangle to quickly conceal sensitive data or passwords",
                 "• Numbering: Drag an arrow, numbered badge is placed at the arrow tail",
                 "• Curved Arrow/Line: Drag line, release, bend with mouse cursor, click to finish",
-                "• Text: Click anywhere and type directly onto the screen (press Enter to commit)",
-                "• Blur: Instantly blur out sensitive screen details and personal info",
-                "• Snip: Select rectangular region to copy, Copy Text (OCR), or export",
+                "• Text: Click or drag a box (Enter: new line, Esc/Ctrl+Enter: save)",
+                "  ↳ Drag edges: resize width | Grip: move | Shadow & Blurred backdrop | Double-click: re-edit",
+                "• Blur: Smooth area blurring (mouse wheel: adjust blur intensity 10–100%)",
+                "• Snip: Select rectangular region to copy, Copy Text (OCR), or save PNG/PDF",
             ],
         }
     }
@@ -654,18 +705,22 @@ impl Language {
     pub fn help_shortcut_lines(&self) -> &'static [&'static str] {
         match self {
             Language::Hu => &[
-                "• Színválasztó: 18 gyorsszín, Beépített színkeverő és Pipetta képernyő-mintavevő",
-                "• Ctrl + Görgő (vagy görgő): Vonalvastagság és szövegméret gyors állítása (1–32 px)",
-                "• Esc: Kilépés / Mégse   |   Ctrl + Z / Ctrl + Y: Visszavonás / Újra",
-                "• Delete / Radír: Rajzok azonnali letörlése (Tiszta lap, számláló nullázása 1-re)",
-                "• F1: Ezen súgóablak megjelenítése vagy bezárása",
+                "• Színválasztó: 18 gyorsszín, kézzel írható/másolható #HEX kód, Színkeverő és 7× Pipetta",
+                "• Görgő / Ctrl+Görgő: Vonalvastagság és szövegméret állítása (1–32 px), vagy Blur erősség",
+                "• Rugós billentyűk (nyomva): Shift = Vonal  |  Ctrl = Nyíl  |  Ctrl+Shift = Számozott nyíl",
+                "• Hibrid gyorsbillentyűk: Rövid nyomás = eszközváltás | Nyomva tartva = ideiglenes rajz",
+                "• Esc / Jobb klikk: Kilépés / Mégse  |  Ctrl + Z / Ctrl + Y: Visszavonás / Újra",
+                "• Delete / Radír: Rajzok törlése (számláló 1-re)  |  Ctrl+C / Ctrl+S: Másolás / PNG mentés",
+                "• F1: Súgó  |  Beállítások: nyelv, gombkiosztás és duplaklikk-idő (150–700 ms)",
             ],
             Language::En => &[
-                "• Color Picker: 18 quick presets, custom palette mixer, and screen color picker",
-                "• Ctrl + Scroll (or scroll): Rapidly adjust stroke thickness & text size (1–32 px)",
-                "• Esc: Exit / Cancel   |   Ctrl + Z / Ctrl + Y: Undo / Redo",
-                "• Delete / Eraser: Clear all annotations (Clean screen, resets counter to #1)",
-                "• F1: Show or dismiss this help guide",
+                "• Color Picker: 18 presets, editable/copyable #HEX input, custom mixer & 7× Pipette",
+                "• Wheel / Ctrl+Wheel: Adjust stroke thickness & font size (1–32 px), or Blur intensity",
+                "• Spring modifiers (hold): Shift = Line  |  Ctrl = Arrow  |  Ctrl+Shift = Numbered Arrow",
+                "• Hybrid tool keys: Short tap = switch tool | Hold down = temporary spring draw",
+                "• Esc / Right-Click: Exit / Cancel  |  Ctrl + Z / Ctrl + Y: Undo / Redo",
+                "• Delete / Eraser: Clear canvas (reset #1)  |  Ctrl+C / Ctrl+S: Copy / Save PNG",
+                "• F1: Help  |  Settings: language, keybindings & double-click speed (150–700 ms)",
             ],
         }
     }
@@ -827,11 +882,11 @@ impl Language {
         {
             match self {
                 Language::Hu => format!(
-                    "A legújabb DrawIt verziót használod (v{}).\nNincs újabb elérhető frissítés.",
+                    "A legújabb DrawIt verziót használod (v{}).\nNincs újabb elérhető frissítés a Microsoft Store-ban.\n\nSzeretnéd azért megnyitni a Microsoft Store adatlapot?",
                     cur
                 ),
                 Language::En => format!(
-                    "You are already using the latest DrawIt version (v{}).\nNo newer update available.",
+                    "You are already using the latest DrawIt version (v{}).\nNo newer update available in Microsoft Store.\n\nWould you like to open the Microsoft Store page anyway?",
                     cur
                 ),
             }
@@ -939,6 +994,11 @@ mod tests {
             assert!(!lang.toast_undo().is_empty());
             assert!(!lang.toast_redo().is_empty());
             assert!(!lang.toast_blur_intensity(40).is_empty());
+            assert!(!lang.settings_dblclick_speed(350).is_empty());
+            assert!(!lang.text_shadow_label().is_empty());
+            assert!(!lang.text_bg_label().is_empty());
+            assert!(!lang.text_done_label().is_empty());
+            assert!(!lang.text_placeholder().is_empty());
             assert!(!lang.help_tool_lines().is_empty());
             assert!(!lang.help_shortcut_lines().is_empty());
             assert!(!lang.about_bullets().is_empty());

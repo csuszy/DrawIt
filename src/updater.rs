@@ -38,25 +38,52 @@ pub fn is_newer(remote_tag: &str, current_tag: &str) -> bool {
 }
 
 // =========================================================================
-// STORE BUILD: Conditional compilation for Microsoft Store
+// STORE BUILD: Native Windows.Services.Store auto-detection & Store update
 // =========================================================================
 #[cfg(feature = "store")]
-pub const STORE_PRODUCT_ID: &str = "9NHQC57FT5LQ";
+mod store_impl {
+    use super::*;
+    use std::sync::Mutex;
+    use windows::core::Interface;
+    use windows::Services::Store::{StoreContext, StorePackageUpdateState};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+    use windows::Win32::UI::Shell::IInitializeWithWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetDesktopWindow, MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO,
+    };
 
-#[cfg(feature = "store")]
-pub fn has_store_link() -> bool {
-    !STORE_PRODUCT_ID.is_empty()
-}
+    pub const STORE_PRODUCT_ID: &str = "9NHQC57FT5LQ";
 
-#[cfg(feature = "store")]
-pub fn prompt_and_update(parent: HWND, _manual: bool) {
-    if !STORE_PRODUCT_ID.is_empty() {
-        let uri = format!("ms-windows-store://pdp/?productid={}", STORE_PRODUCT_ID);
-        let uri_w = to_wide(&uri);
-        let open_verb = to_wide("open");
-        let parent_raw = parent.0 as usize;
-        std::thread::spawn(move || {
-            let parent = HWND(parent_raw as *mut _);
+    static AVAILABLE_UPDATE: Mutex<Option<UpdateInfo>> = Mutex::new(None);
+    static STORE_OWNER_HWND: Mutex<Option<usize>> = Mutex::new(None);
+
+    pub fn set_store_owner_hwnd(hwnd: HWND) {
+        if let Ok(mut lock) = STORE_OWNER_HWND.lock() {
+            *lock = Some(hwnd.0 as usize);
+        }
+    }
+
+    pub fn has_store_link() -> bool {
+        !STORE_PRODUCT_ID.is_empty()
+    }
+
+    pub fn get_available_update() -> Option<UpdateInfo> {
+        AVAILABLE_UPDATE.lock().ok()?.clone()
+    }
+
+    pub fn set_available_update(info: Option<UpdateInfo>) {
+        if let Ok(mut lock) = AVAILABLE_UPDATE.lock() {
+            *lock = info;
+        }
+    }
+
+    pub fn cleanup_old_exe() {}
+
+    fn open_store_page(parent: HWND) {
+        if !STORE_PRODUCT_ID.is_empty() {
+            let uri = format!("ms-windows-store://pdp/?productid={}", STORE_PRODUCT_ID);
+            let uri_w = to_wide(&uri);
+            let open_verb = to_wide("open");
             unsafe {
                 let _ = ShellExecuteW(
                     parent,
@@ -67,23 +94,169 @@ pub fn prompt_and_update(parent: HWND, _manual: bool) {
                     SW_SHOWNORMAL,
                 );
             }
+        }
+    }
+
+    fn init_store_context(parent: HWND) -> windows::core::Result<StoreContext> {
+        let ctx = StoreContext::GetDefault()?;
+        let effective_hwnd = if !parent.0.is_null() {
+            parent
+        } else if let Ok(lock) = STORE_OWNER_HWND.lock() {
+            lock.map(|v| HWND(v as *mut _)).unwrap_or_else(|| unsafe { GetDesktopWindow() })
+        } else {
+            unsafe { GetDesktopWindow() }
+        };
+        if !effective_hwnd.0.is_null() {
+            if let Ok(init) = ctx.cast::<IInitializeWithWindow>() {
+                unsafe {
+                    let _ = init.Initialize(effective_hwnd);
+                }
+            }
+        }
+        Ok(ctx)
+    }
+
+    pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let res = (|| -> Result<Option<UpdateInfo>, String> {
+            let ctx = init_store_context(HWND(std::ptr::null_mut()))
+                .map_err(|e| e.to_string())?;
+            let async_op = ctx
+                .GetAppAndOptionalStorePackageUpdatesAsync()
+                .map_err(|e| e.to_string())?;
+            let updates = async_op.get().map_err(|e| e.to_string())?;
+            let count = updates.Size().unwrap_or(0);
+            if count == 0 {
+                return Ok(None);
+            }
+
+            let mut tag = "Store".to_string();
+            if let Ok(first) = updates.GetAt(0) {
+                if let Ok(pkg) = first.Package() {
+                    if let Ok(id) = pkg.Id() {
+                        if let Ok(ver) = id.Version() {
+                            tag = format!("v{}.{}.{}.{}", ver.Major, ver.Minor, ver.Build, ver.Revision);
+                        }
+                    }
+                }
+            }
+
+            Ok(Some(UpdateInfo {
+                tag,
+                name: "DrawIt (Microsoft Store)".to_string(),
+                html_url: format!("ms-windows-store://pdp/?productid={}", STORE_PRODUCT_ID),
+                download_url: None,
+                body: String::new(),
+            }))
+        })();
+        unsafe {
+            CoUninitialize();
+        }
+        res
+    }
+
+    pub fn prompt_and_update(parent_hwnd: HWND, manual: bool) {
+        let parent_raw = parent_hwnd.0 as usize;
+        std::thread::spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            let parent = HWND(parent_raw as *mut _);
+            let lang = crate::settings::get_settings().language;
+
+            let check_res = (|| -> windows::core::Result<(StoreContext, windows::Foundation::Collections::IVectorView<windows::Services::Store::StorePackageUpdate>)> {
+                let ctx = init_store_context(parent)?;
+                let updates = ctx.GetAppAndOptionalStorePackageUpdatesAsync()?.get()?;
+                Ok((ctx, updates))
+            })();
+
+            match check_res {
+                Ok((ctx, updates)) => {
+                    let count = updates.Size().unwrap_or(0);
+                    if count > 0 {
+                        let mut tag = "Microsoft Store".to_string();
+                        if let Ok(first) = updates.GetAt(0) {
+                            if let Ok(pkg) = first.Package() {
+                                if let Ok(id) = pkg.Id() {
+                                    if let Ok(ver) = id.Version() {
+                                        tag = format!("v{}.{}.{}.{}", ver.Major, ver.Minor, ver.Build, ver.Revision);
+                                    }
+                                }
+                            }
+                        }
+
+                        set_available_update(Some(UpdateInfo {
+                            tag: tag.clone(),
+                            name: "DrawIt (Microsoft Store)".to_string(),
+                            html_url: format!("ms-windows-store://pdp/?productid={}", STORE_PRODUCT_ID),
+                            download_url: None,
+                            body: String::new(),
+                        }));
+
+                        let msg = to_wide(&lang.updater_avail_msg(
+                            "DrawIt (Microsoft Store)",
+                            env!("CARGO_PKG_VERSION"),
+                            &tag,
+                        ));
+                        let title = to_wide(lang.updater_avail_title());
+                        let res = unsafe {
+                            MessageBoxW(
+                                parent,
+                                PCWSTR(msg.as_ptr()),
+                                PCWSTR(title.as_ptr()),
+                                MB_YESNO | MB_ICONQUESTION,
+                            )
+                        };
+
+                        if res == IDYES {
+                            match ctx.RequestDownloadAndInstallStorePackageUpdatesAsync(&updates) {
+                                Ok(op) => match op.get() {
+                                    Ok(pkg_res) => {
+                                        let overall = pkg_res.OverallState().unwrap_or(StorePackageUpdateState::OtherError);
+                                        if overall != StorePackageUpdateState::Completed {
+                                            open_store_page(parent);
+                                        }
+                                    }
+                                    Err(_) => open_store_page(parent),
+                                },
+                                Err(_) => open_store_page(parent),
+                            }
+                        }
+                    } else if manual {
+                        let msg = to_wide(&lang.updater_latest_msg(env!("CARGO_PKG_VERSION")));
+                        let title = to_wide(lang.updater_title());
+                        let res = unsafe {
+                            MessageBoxW(
+                                parent,
+                                PCWSTR(msg.as_ptr()),
+                                PCWSTR(title.as_ptr()),
+                                MB_YESNO | MB_ICONQUESTION,
+                            )
+                        };
+                        if res == IDYES {
+                            open_store_page(parent);
+                        }
+                    }
+                }
+                Err(_) => {
+                    if manual {
+                        // Sideloaded dev builds or environments without Store license fall back to opening Store PDP directly
+                        open_store_page(parent);
+                    }
+                }
+            }
+
+            unsafe {
+                CoUninitialize();
+            }
         });
     }
 }
 
 #[cfg(feature = "store")]
-#[allow(dead_code)]
-pub fn get_available_update() -> Option<UpdateInfo> {
-    None
-}
-
-#[cfg(feature = "store")]
-#[allow(dead_code)]
-pub fn set_available_update(_info: Option<UpdateInfo>) {}
-
-#[cfg(feature = "store")]
-#[allow(dead_code)]
-pub fn cleanup_old_exe() {}
+pub use store_impl::*;
 
 // =========================================================================
 // NON-STORE BUILD: GitHub releases query, in-place self-updater & cleanup

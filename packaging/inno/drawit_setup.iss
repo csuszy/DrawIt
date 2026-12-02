@@ -2,7 +2,7 @@
 ; Configured for per-user installation (no admin rights required) and Microsoft Store Win32 compatibility
 
 #define MyAppName "DrawIt"
-#define MyAppVersion "0.3.0"
+#define MyAppVersion "0.5.0"
 #define MyAppPublisher "Csuszy"
 #define MyAppURL "https://github.com/csuszy/DrawIt"
 #define MyAppExeName "DrawIt.exe"
